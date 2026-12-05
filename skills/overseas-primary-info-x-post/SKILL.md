@@ -1,5 +1,5 @@
 ---
-name: yebisu-primary-info-x
+name: overseas-primary-info-x-post
 description: 海外のAI・技術の一次情報を、日本語のXポスト（または同等の短文発信）にまとめるときに使う。情報の純度と密度を保ったまま可読性を上げ、アルゴリズムを越えるためのエッジの立て方、届きにくい最前線の作り手の紹介までを含む。収益数字の再現や、薄い煽りだけの投稿には使わない。
 user-invocable: true
 allowed-tools: Read, WebFetch, WebSearch, Write
@@ -12,9 +12,11 @@ argument-hint: "[一次情報のURLまたはメモ]"
 
 # 海外一次情報を日本語で届ける
 
-出典は StudioYebisu（@studio_yebisu）の 2026-12-05 の収益公開ポスト。発信の原則であり、同じ収益を出す手順ではない。本人も「戦略的に書いている可能性があり、真面目に受け取りすぎない（Yebisu Zero Trust）」と注記している。事実は一次情報で検証し、このスキルの言い回しを権威にしない。
+発信の原則であり、同じ収益を出す手順ではない。事実は一次情報で検証し、このスキルの言い回しを権威にしない。
 
-収益の内訳、ポスト原文、返信の抜粋が必要なときは [references/studio-yebisu-2026-12-05-source-note.md](references/studio-yebisu-2026-12-05-source-note.md) を読む。数字や効果を投稿に書く前に、そのメモと一次情報を照合する。
+出典: [@studio_yebisu の 2026-12-05 の収益公開ポスト](https://x.com/studio_yebisu/status/2128923234649436378)。作者は戦略的な語り口の可能性があるので、数字や効果は毎回検証する。
+
+収益の内訳、ポスト原文、返信の抜粋が必要なときは [references/source-post-2026-12-05.md](references/source-post-2026-12-05.md) を読む。数字や効果を投稿に書く前に、そのメモと一次情報を照合する。
 
 ## いつ使うか
 

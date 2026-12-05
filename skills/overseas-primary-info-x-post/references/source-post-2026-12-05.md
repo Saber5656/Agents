@@ -1,4 +1,4 @@
-# 海外一次情報を届ける発信のナレッジ（StudioYebisu 収益公開ポスト）
+# 海外一次情報を届ける発信のナレッジ
 
 - 出典: StudioYebisu（@studio_yebisu）
 - 元ポスト: https://x.com/studio_yebisu/status/2128923234649436378
