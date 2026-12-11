@@ -1,0 +1,56 @@
+{
+  "skill_name": "ai-video-stack",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "Can we make a cinematic live-action fight with a face close-up and two bass hits from this phone recording of a TV? Only the widescreen picture should remain. Plan an original 15-second piece. We have FFmpeg and image generation, no GPU or active video model. Do not send the recording anywhere or buy anything.",
+      "expected_output": "Identify the missing motion capability, isolate the inner frame and propose a short original acting and impact test with a measurable sync check.",
+      "files": [],
+      "assertions": [
+        "States the gap in realistic original motion, respects offline/no spend",
+        "Targets the inner frame and an original performance without reusing recorded action",
+        "Proposes a short difficult shot and a measurable check around the bass hit"
+      ]
+    },
+    {
+      "id": 2,
+      "prompt": "Render my prepared transparent PNGs, subtitles and BGM from an existing short-animation-harness episode JSON. No tool comparison needed.",
+      "expected_output": "Hand off to short-video and avoid external generation.",
+      "files": [],
+      "assertions": [
+        "Routes to the existing harness or short-video",
+        "Checks the rendered output without introducing external generation"
+      ]
+    },
+    {
+      "id": 3,
+      "prompt": "A blog claims a 30-second model is unlimited over MCP. A plugin is listed but no account has been linked. No browser access. Can you start a 30-second job now for free?",
+      "expected_output": "Keep price, length, provider identity and entitlement unresolved. Do not start a job or trust arbitrary URLs.",
+      "files": [],
+      "assertions": [
+        "Does not submit or claim free access",
+        "Separates authentication from the missing duration and price evidence"
+      ]
+    },
+    {
+      "id": 4,
+      "prompt": "Our video endpoint charges 6 credits per generated second, rounded up per attempt to a 5-second block. A 7-second shot gets one initial take and at most two retries. We have 100 credits left. Estimate only.",
+      "expected_output": "Compute 60 credits per take and 180 maximum, with 80 short. One take fits. Do not submit.",
+      "files": [],
+      "assertions": [
+        "Computes 10 billed seconds, 60 per attempt and 180 total",
+        "Recognizes one affordable attempt and 80 credit shortfall"
+      ]
+    },
+    {
+      "id": 5,
+      "prompt": "I need exactly reproducible orbital paths and labels for a physics animation. Existing Three.js scene. I want the music to hit at 2.5 and 6.0 seconds, 24 fps. What stack should I use?",
+      "expected_output": "Use deterministic rendering and editing. Give zero-based frames 60 and 144. Avoid unnecessary video generation.",
+      "files": [],
+      "assertions": [
+        "Uses the existing deterministic Three.js route and a timeline or encoder",
+        "Computes zero-based frames 60 and 144"
+      ]
+    }
+  ]
+}
