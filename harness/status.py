@@ -232,7 +232,7 @@ def _lifecycle(task, acceptance, completion, publication_state="unknown"):
     raw = (task.get("execution_status") or "unknown").lower()
     if raw in {"running", "collecting", "reviewing", "publishing"}:
         return "running"
-    if raw in {"auth_error", "auth_failed", "authentication_failed", "permission_denied"}:
+    if raw in {"auth_error", "auth_failed", "authentication_failed"}:
         return "auth_failed"
     if raw in {"quality_failed", "review_findings", "failed", "quality_error"}:
         return "quality_failed"
@@ -265,25 +265,44 @@ def _next_action(lifecycle, issueization):
         return "wait for the worker update or inspect the persisted attempt"
     if lifecycle == "auth_failed":
         return "restore the subscription provider login, then resume the task"
+    if lifecycle == "permission_denied":
+        return "check the denied permission and the requested resource"
+    if lifecycle == "held":
+        return "inspect the cost or security hold before resuming"
     if lifecycle == "quality_failed":
         return "repair the recorded findings and rerun verification"
     if lifecycle == "awaiting_user":
         return "complete the pending user operation and record its evidence"
     if lifecycle == "merged_unsynced":
         return "sync main and verify the merged result"
-    if lifecycle == "awaiting_verification":
+    if lifecycle in {"needs_verification", "awaiting_verification"}:
         return "record verified acceptance and completion evidence"
     if lifecycle == "planned":
         return "start or resume the planned task before issueization"
-    if lifecycle in {"complete", "published", "merged", "usable"}:
+    if lifecycle in {"complete", "verified", "published", "merged", "usable"}:
         return _issueization_next_action(issueization)
     return "inspect the task evidence and determine the next recovery action"
 
 
-def _auth_next_action(job, issueization):
+def _auth_next_action(job):
     retry = job.get("next_attempt_at")
-    schedule = f"; scheduled retry at {retry}" if retry else "; no retry is scheduled"
-    return "restore the subscription provider login before the next verification attempt" + schedule
+    schedule = f"Next attempt at {retry}." if retry else "No retry time recorded."
+    return f"restore the subscription provider login before retrying. {schedule}"
+
+
+def _wait_kind(job):
+    state = (job.get("state") or "").lower()
+    if state in {"held", "blocked"}:
+        return "held_cost_or_security"
+    if state not in {"retry", "pending", "waiting", "needs_verification", "failed"}:
+        return None
+    error = (job.get("last_error") or "").lower()
+    if re.search(r"\b(?:auth_error|auth_failed|authentication failed|not authenticated|"
+                 r"unauthenticated|not logged in|not signed in|logged out|login (?:required|failed))\b", error):
+        return "authentication_required"
+    if state in {"retry", "pending", "waiting"}:
+        return "technical_retry"
+    return None
 
 
 def _task_views(connection):
@@ -425,11 +444,7 @@ def _service_view(connection):
         item["attempts"] = attempts_by_job.get(job["id"], [])
         item["error_history"] = [x.get("error") for x in item["attempts"] if x.get("error")]
         state = (job.get("state") or "unknown").lower()
-        error = (job.get("last_error") or "").lower()
-        auth_failure = any(token in error for token in ("auth", "login", "unauthorized", "not logged"))
-        item["wait_kind"] = "authentication_required" if auth_failure else ("held_cost_or_security" if state in {"held", "blocked"} or any(
-            token in error for token in ("extra-billing", "security", "paid", "fee")) else (
-                "technical_retry" if state in {"retry", "pending", "waiting"} else None))
+        item["wait_kind"] = _wait_kind(job)
         if item["wait_kind"] == "held_cost_or_security":
             holds.append(item)
         elif item["wait_kind"] == "technical_retry":
@@ -447,6 +462,7 @@ def _service_view(connection):
 
 def _merge_service_progress(tasks, service):
     """Overlay persisted worker progress without allowing it to fake acceptance."""
+    surfaced = set()
     by_task = {}
     for job in service.get("jobs", []):
         by_task.setdefault(job.get("task_id"), []).append(job)
@@ -462,25 +478,26 @@ def _merge_service_progress(tasks, service):
             continue
         latest = jobs[-1]
         state = (latest.get("state") or "").lower()
-        error = (latest.get("last_error") or "").lower()
-        auth_failure = any(token in error for token in ("auth", "login", "unauthorized", "not logged"))
-        fully_verified = (task.get("execution_status") in {"verified", "completed", "complete"}
-                          and task.get("acceptance")
-                          and all(item["verified"] for item in task["acceptance"])
-                          and task.get("completion_evidence"))
-        if task["lifecycle"] in {"planned", "running", "needs_verification", "awaiting_verification"} and auth_failure and not fully_verified:
-            task["lifecycle"] = "auth_failed"
-            task["stages"]["execution"] = state or "auth_error"
-            task["next_action"] = _auth_next_action(latest, task["issueization"])
-        elif task["lifecycle"] == "planned" and state in {"running", "reconciling"}:
+        if task["lifecycle"] not in {"planned", "running", "needs_verification", "held", "auth_failed"}:
+            continue
+        wait = latest["wait_kind"]
+        if wait in {"held_cost_or_security", "authentication_required"}:
+            task["lifecycle"] = "held" if wait == "held_cost_or_security" else "auth_failed"
+            surfaced.add(latest["id"])
+        elif state in {"running", "reconciling", "verifying"}:
             task["lifecycle"] = "running"
-            task["stages"]["execution"] = state
-            task["next_action"] = _next_action("running", task["issueization"])
         elif task["lifecycle"] == "planned" and state in {"failed", "needs_verification"}:
             task["lifecycle"] = "quality_failed" if state == "failed" else "awaiting_verification"
-            task["stages"]["execution"] = state
-            task["next_action"] = _next_action(task["lifecycle"], task["issueization"])
-        task["last_error"] = task["last_error"] or latest.get("last_error")
+        else:
+            if state not in {"completed", "cancelled", "canceled"}:
+                task["last_error"] = task["last_error"] or latest.get("last_error")
+            continue
+        task["stages"]["execution"] = state
+        task["next_action"] = (_auth_next_action(latest) if wait == "authentication_required"
+                               else _next_action(task["lifecycle"], task["issueization"]))
+        if wait or state == "failed":
+            task["last_error"] = latest.get("last_error") or task["last_error"]
+    return surfaced
 
 
 def build_status(*, db_path=None, service_db_path=None, agents_root=None):
@@ -517,7 +534,7 @@ def build_status(*, db_path=None, service_db_path=None, agents_root=None):
     elif service_source["state"] in {"corrupt", "uncertain"}:
         uncertainties.append("service store is unreadable")
 
-    _merge_service_progress(tasks, service)
+    surfaced = _merge_service_progress(tasks, service)
 
     next_actions = []
     counts = {}
@@ -526,11 +543,13 @@ def build_status(*, db_path=None, service_db_path=None, agents_root=None):
         if task["next_action"]:
             next_actions.append({"task_id": task["task_id"], "action": task["next_action"]})
     for item in service["holds"]:
-        next_actions.append({"job_id": item["id"], "action": "held for explicit cost/security review"})
+        if item["id"] not in surfaced:
+            next_actions.append({"job_id": item["id"], "action": _next_action("held", {})})
     for item in service["retries"]:
         next_actions.append({"job_id": item["id"], "action": "technical retry is scheduled; no user approval is implied"})
     for item in service["auth_required"]:
-        next_actions.append({"job_id": item["id"], "action": _auth_next_action(item, None)})
+        if item["id"] not in surfaced:
+            next_actions.append({"job_id": item["id"], "action": _auth_next_action(item)})
     complete = bool(tasks) and not uncertainties and all(task["lifecycle"] in {
         "complete", "verified", "published", "merged", "usable"
     } for task in tasks) and all(

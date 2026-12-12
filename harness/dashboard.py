@@ -152,7 +152,7 @@ class Dashboard:
             freshness = ('unknown' if when is None else 'future' if when > now else
                          'fresh' if now - when <= timedelta(hours=24) else 'old')
             lifecycle = source.get('lifecycle') or 'unknown'
-            category = ('attention' if lifecycle in {'awaiting_user', 'auth_failed'} else
+            category = ('attention' if lifecycle in {'awaiting_user', 'auth_failed', 'permission_denied', 'held'} else
                         'recent' if lifecycle in FINISHED else
                         'closed' if lifecycle in {'cancelled', 'canceled'} else
                         'active' if lifecycle == 'running' and freshness == 'fresh' else 'backlog')
@@ -162,6 +162,7 @@ class Dashboard:
                 link for link in links if isinstance(link, str))]
             status_label = {
                 'running': 'In progress', 'awaiting_user': 'Decision needed',
+                'held': 'Cost or security hold', 'permission_denied': 'Permission denied',
                 'auth_failed': 'Sign-in needed', 'quality_failed': 'Checks need attention',
                 'awaiting_verification': 'Verification pending', 'needs_verification': 'Verification pending',
                 'planned': 'Planned', 'cancelled': 'Cancelled', 'merged_unsynced': 'Sync pending',

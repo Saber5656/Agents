@@ -87,6 +87,14 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(rows['done']['next_action'])
         self.assertEqual(rows['cancelled']['category'], 'closed')
 
+    def test_permission_and_cost_holds_are_separate_from_sign_in(self):
+        states = {'permission_denied': 'Permission denied', 'held': 'Cost or security hold',
+                  'auth_failed': 'Sign-in needed'}
+        tasks = [self.task(task_id=state, lifecycle=state) for state in states]
+        rows = self.refresh(self.report(tasks))['tasks']
+        self.assertEqual({row['id']: row['status_label'] for row in rows}, states)
+        self.assertTrue(all(row['category'] == 'attention' for row in rows))
+
     def test_missing_sources_are_visible_not_false_empty_success(self):
         result = self.refresh(self.report())
         self.assertTrue(any('service' in str(w).lower() for w in result['warnings']))

@@ -318,62 +318,99 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(retry_job["updates"][0]["evidence_links"], ["vault://retry"])
         self.assertEqual(service_db.read_bytes(), before)
 
-    def test_auth_blocker_is_separate_from_technical_retries_and_keeps_schedule(self):
-        service_db = self.root / ".local" / "service-auth-retry.sqlite3"
-        service_db.parent.mkdir()
-        with sqlite3.connect(service_db) as conn:
+    def service_jobs(self, *jobs):
+        db = self.root / "service-waits.sqlite3"
+        with sqlite3.connect(db) as conn:
             conn.executescript(SCHEMA)
-            conn.execute("INSERT INTO service_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                         ("job-auth-retry", "task-auth-retry", str(self.root / "work"),
-                          str(self.root / "run"), "default", "prompt", "context", "gpt-5.6-luna",
-                          "low", 300, 30, 3600, "needs_verification", 19,
-                          "2099-01-01T00:00:00+00:00", "subscription login is not authenticated",
-                          "2026-01-01", "2026-01-01"))
-            conn.commit()
-        result = build_status(db_path=None, service_db_path=service_db)
-        service = result["service"]
-        self.assertEqual(service["retries"], [])
-        self.assertEqual(service["auth_required"][0]["next_attempt_at"], "2099-01-01T00:00:00+00:00")
-        self.assertIn("restore the subscription", result["next_actions"][0]["action"])
-        self.assertIn("2099-01-01", result["next_actions"][0]["action"])
+            for job_id, task_id, state, error, retry in jobs:
+                conn.execute("INSERT INTO service_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (job_id, task_id, str(self.root / job_id), str(self.root / "run"),
+                              "default", "prompt", "context", "gpt-5.6-luna", "low", 300,
+                              30, 3600, state, 1, retry, error, "2026-01-01", "2026-01-01"))
+        return db
 
-    def test_needs_verification_auth_error_overlays_task_state_without_false_completion(self):
+    def test_auth_blocker_is_separate_from_technical_retries_and_keeps_schedule(self):
+        retry = "2099-01-01T00:00:00+00:00"
+        db = self.service_jobs(("job", "task", "needs_verification",
+                                "subscription login is not authenticated", retry))
+        result = build_status(db_path=None, service_db_path=db)
+        self.assertEqual(result["service"]["retries"], [])
+        self.assertEqual(result["service"]["auth_required"][0]["next_attempt_at"], retry)
+        self.assertIn("restore the subscription", result["next_actions"][0]["action"])
+        self.assertIn(retry, result["next_actions"][0]["action"])
+
+    def test_verification_auth_error_preserves_history_and_avoids_duplicate_actions(self):
         with self.store() as store:
             task = store.create_task(purpose="auth verification", execution_status="needs_verification",
                                      acceptance_evidence=["acceptance"])
-        service_db = self.root / ".local" / "service-auth-task.sqlite3"
-        service_db.parent.mkdir()
-        with sqlite3.connect(service_db) as conn:
-            conn.executescript(SCHEMA)
-            conn.execute("INSERT INTO service_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                         ("job-auth-task", task["id"], str(self.root / "work"), str(self.root / "run"),
-                          "default", "prompt", "context", "gpt-5.6-luna", "low", 300, 30, 3600,
-                          "needs_verification", 1, "2099-01-01T00:00:00+00:00",
-                          "subscription login is not authenticated", "2026-01-01", "2026-01-01"))
-            conn.commit()
-        view = build_status(db_path=self.db, service_db_path=service_db)["tasks"][0]
+        db = self.service_jobs(("job", task["id"], "needs_verification",
+                                "subscription login is not authenticated", "2099-01-01T00:00:00+00:00"))
+        result = build_status(db_path=self.db, service_db_path=db)
+        view = result["tasks"][0]
         self.assertEqual(view["lifecycle"], "auth_failed")
         self.assertIn("2099-01-01", view["next_action"])
         self.assertFalse(view["stages"]["usable"])
+        self.assertEqual(len(result["next_actions"]), 1)
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE service_jobs SET state='verifying'")
+        refreshed = build_status(db_path=self.db, service_db_path=db)
+        self.assertEqual(refreshed["service"]["auth_required"], [])
+        self.assertEqual(refreshed["tasks"][0]["lifecycle"], "running")
 
-    def test_verified_task_keeps_issueization_action_when_service_has_stale_error(self):
+    def test_waits_respect_holds_terminal_states_and_unrelated_diagnostics(self):
+        db = self.service_jobs(
+            ("hold", "held", "held", "login refused by security policy", None),
+            ("perm", "denied", "blocked", "unauthorized", None),
+            ("done", "done", "completed", "subscription login is not authenticated", None),
+            ("gone", "gone", "cancelled", "auth_error", None),
+            ("review", "review", "retry", "author feedback unavailable", None),
+            ("policy", "policy", "retry", "authorization denied", None),
+            ("signin", "active", "retry", "auth_error", None))
+        result = build_status(db_path=None, service_db_path=db)
+        for name, ids in (("holds", {"hold", "perm"}), ("retries", {"review", "policy"}),
+                          ("auth_required", {"signin"})):
+            with self.subTest(name=name):
+                self.assertEqual({j["id"] for j in result["service"][name]}, ids)
+
+    def test_active_hold_is_not_reported_as_a_login_or_retry(self):
         with self.store() as store:
-            task = store.create_task(purpose="verified task", execution_status="verified",
-                                     acceptance_evidence=["acceptance"], completion_evidence=["receipt"])
-            store.add_acceptance_evidence(task["id"], "acceptance", verified=True)
-        service_db = self.root / ".local" / "service-stale.sqlite3"
-        service_db.parent.mkdir()
-        with sqlite3.connect(service_db) as conn:
-            conn.executescript(SCHEMA)
-            conn.execute("INSERT INTO service_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                         ("job-stale", task["id"], str(self.root / "work"), str(self.root / "run"),
-                          "default", "prompt", "context", "gpt-5.6-luna", "low", 300, 30, 3600,
-                          "needs_verification", 1, "2099-01-01T00:00:00+00:00",
-                          "subscription login is not authenticated", "2026-01-01", "2026-01-01"))
-            conn.commit()
-        view = build_status(db_path=self.db, service_db_path=service_db)["tasks"][0]
-        self.assertEqual(view["lifecycle"], "awaiting_verification")
-        self.assertNotIn("restore the subscription", view["next_action"] or "")
+            task = store.create_task(purpose="blocked", execution_status="running")
+        db = self.service_jobs(("job", task["id"], "held", "login blocked by security", None))
+        result = build_status(db_path=self.db, service_db_path=db)
+        self.assertEqual(result["tasks"][0]["lifecycle"], "held")
+        self.assertEqual(len(result["next_actions"]), 1)
+        self.assertIn("cost", result["next_actions"][0]["action"])
+
+    def test_permission_denied_does_not_demand_a_new_login(self):
+        with self.store() as store:
+            store.create_task(purpose="permission", execution_status="permission_denied")
+        view = build_status(db_path=self.db, service_db_path=None)["tasks"][0]
+        self.assertEqual(view["lifecycle"], "permission_denied")
+        self.assertIn("permission", view["next_action"])
+
+    def test_verified_task_keeps_next_action_when_service_has_stale_error(self):
+        receipt = self.vault / "receipt.json"
+        receipt.write_text(json.dumps({"publication_readback": {
+            "repository": "org/repo", "commit": "a" * 40, "main": "a" * 40}}))
+        with self.store() as store:
+            for value in ("missing", str(receipt)):
+                task = store.create_task(purpose=value, repository="org/repo",
+                                         execution_status="verified", acceptance_evidence=["acceptance"],
+                                         completion_evidence=[value])
+                store.add_acceptance_evidence(task["id"], "acceptance", verified=True)
+        original = build_status(db_path=self.db, service_db_path=None)["tasks"]
+        jobs = [(str(n), task["task_id"], "completed", "not authenticated", None)
+                for n, task in enumerate(original)]
+        result = build_status(db_path=self.db, service_db_path=self.service_jobs(*jobs))
+        self.assertEqual(result["service"]["auth_required"], [])
+        for task in result["tasks"]:
+            if task["purpose"] == "missing":
+                self.assertEqual(task["lifecycle"], "awaiting_verification")
+                self.assertNotIn("restore the subscription", task["next_action"])
+            else:
+                self.assertEqual(task["lifecycle"], "verified")
+                self.assertEqual(task["next_action"], task["issueization_next_action"])
+            self.assertIsNone(task["last_error"])
 
     def test_missing_and_corrupt_sources_are_uncertain_without_initialization(self):
         missing = self.root / "missing.sqlite3"
