@@ -1974,9 +1974,8 @@ def _claude_login_check(env):
 def _worker_publication_proposal(result):
     """Recover the final proposal from persisted multi-message CLI output.
 
-    Progress messages are preserved by the runner before its final JSON. This
-    extracts data only; host snapshot, scope and review checks still authorize
-    every publication independently.
+    Legacy saved output can include progress messages before the final JSON.
+    This extracts data only. The host checks scope, snapshot and review before publication.
     """
     if "publication_proposal" in result:
         return result["publication_proposal"]

@@ -217,8 +217,11 @@ provider のエラーイベントやエラー結果が利用上限を示した�
 ## 結果の扱い
 
 Claudeのレビュー・受入確認・Issue下書きは `--json-schema` を指定し、成功した
-terminal result の `structured_output` を判定に使う。説明文からJSONらしい断片を
-拾って承認へ変換しない。生の応答は引き続き保存する。
+terminal result に `structured_output` があれば、そのオブジェクトを優先する。
+このフィールドが壊れている場合は失敗とし、未提供の場合だけ従来の `result` 本文を使う。
+レビューでは応答全体を解析し、重複キーや説明文中の断片は承認にしない。
+Codexの進捗メッセージは原記録に残し、完了したターンの最終応答だけを判定に使う。
+phaseがない旧形式では最後のメッセージを使う。
 仕様は [Claude Code structured output](https://code.claude.com/docs/en/headless#get-structured-output)
 を参照し、導入CLIの対応オプションと実応答でも確認する。
 

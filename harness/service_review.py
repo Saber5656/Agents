@@ -20,6 +20,7 @@ import tempfile
 from typing import Any, Mapping
 
 from .tasks import TaskStore
+from .runner import classify
 
 
 MODEL = "gpt-6-astra"
@@ -212,25 +213,12 @@ def _run_codex_review(spec: Mapping[str, Any], prompt: str, directory: Path) -> 
 
 
 def _parse_provider_output(output: str, returncode: int, process_identity: Mapping[str, Any]) -> dict[str, Any]:
-    messages: list[str] = []
-    usage = None
-    completed = False
-    for line in output.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict):
-            continue
-        item = event.get("item")
-        if event.get("type") == "item.completed" and isinstance(item, dict) and item.get("type") == "agent_message" and isinstance(item.get("text"), str):
-            messages.append(item["text"])
-        if event.get("type") == "turn.completed":
-            completed = event.get("status") in (None, "completed", "success", "succeeded")
-            usage = event.get("usage")
-    if returncode != 0 or not completed or not messages:
-        return {"status": "incomplete", "reason": "Codex review did not complete successfully", "usage": usage, "process_identity": dict(process_identity)}
-    return {"status": "completed", "text": messages[-1], "usage": usage, "process_identity": dict(process_identity)}
+    result = classify("codex", output, "", returncode)
+    if result.status != "completed":
+        return {"status": "incomplete", "reason": "Codex review did not complete successfully",
+                "usage": result.usage, "process_identity": dict(process_identity)}
+    return {"status": "completed", "text": result.text, "usage": result.usage,
+            "process_identity": dict(process_identity)}
 
 
 def _invoke_runner(runner: Any, request: dict[str, Any]) -> Any:

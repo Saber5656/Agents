@@ -61,6 +61,19 @@ def test_missing_or_malformed_review_is_incomplete_and_persisted(roots):
     assert (vault / "service-review").exists()
 
 
+def test_progress_only_codex_message_cannot_complete_decision(roots):
+    from harness.service_review import _parse_provider_output
+    output = "\n".join([
+        json.dumps({"type": "item.completed", "item": {
+            "type": "agent_message", "phase": "commentary",
+            "text": '{"decisions": []}',
+        }}),
+        json.dumps({"type": "turn.completed", "status": "completed"}),
+    ])
+    result = _parse_provider_output(output, 0, {})
+    assert result["status"] == "incomplete"
+
+
 def test_all_findings_are_decided_once_with_required_evidence(roots):
     agents, vault = roots
     findings = [finding(), finding("update docs")]

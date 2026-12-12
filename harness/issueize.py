@@ -165,29 +165,10 @@ def validate_subscription_environment(env):
 
 def _codex_result(output: str):
     """Extract agent messages only from a successfully completed Codex turn."""
-    messages = []
-    completion = None
-    for line in output.splitlines():
-        try:
-            event = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(event, dict):
-            continue
-        item = event.get("item") if isinstance(event, dict) else None
-        if event.get("type") == "item.completed" and isinstance(item, dict):
-            if item.get("type") == "agent_message" and isinstance(item.get("text"), str):
-                messages.append(item["text"])
-        if event.get("type") == "turn.completed":
-            completion = event
-    if completion is None:
-        raise DraftError("Codex did not report turn.completed")
-    status = completion.get("status")
-    if status is not None and status not in ("completed", "success", "succeeded"):
-        raise DraftError("Codex turn did not complete successfully")
-    if not messages:
-        raise DraftError("Codex returned no agent message")
-    return messages[-1], completion.get("usage")
+    result = classify("codex", output, "", 0)
+    if result.status != "completed":
+        raise DraftError("Codex did not return a completed final answer")
+    return result.text, result.usage
 
 
 def _codex_usage(output: str):

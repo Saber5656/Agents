@@ -326,6 +326,16 @@ if __name__ == "__main__":
 
 
 class DraftProtocolRegressionTests(unittest.TestCase):
+    def test_progress_only_message_cannot_become_issue_draft(self):
+        from harness.issueize import _codex_result
+        output = '\n'.join([
+            json.dumps({'type': 'item.completed', 'item': {
+                'type': 'agent_message', 'phase': 'commentary', 'text': '{}'}}),
+            json.dumps({'type': 'turn.completed', 'status': 'completed'}),
+        ])
+        with self.assertRaises(DraftError):
+            _codex_result(output)
+
     def test_final_message_excludes_progress_commentary(self):
         from harness.issueize import _codex_result
         draft=json.dumps({'title':'Fixture','body':'Test purpose','acceptance':['One Issue exists']})

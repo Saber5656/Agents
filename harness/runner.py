@@ -401,11 +401,18 @@ def terminal_environment(env):
     raise ValueError('Login shell did not return its environment')
 
 
+def _unique_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError('Duplicate JSON key')
+    return value
+
+
 def _events(output):
     events = []
     for line in output.splitlines():
         try:
-            value = json.loads(line)
+            value = json.loads(line, object_pairs_hook=_unique_fields)
             if isinstance(value, dict):
                 events.append(value)
         except ValueError:
@@ -413,13 +420,13 @@ def _events(output):
     return events
 
 
-def _error_status(text):
+def _error_status(text, *, allow_quota=True):
     lower = text.lower()
     if any(x in lower for x in ('authentication', 'invalid api key', 'unauthorized', 'please run /login', 'login expired', 'not logged in', '401')):
         return 'auth_error'
     if any(x in lower for x in ('permission denied', 'permission_denied', 'not permitted')):
         return 'permission_denied'
-    if any(x in lower for x in ('rate_limit', 'rate limit', "hit your limit", 'usage limit', 'usage_limit', '5-hour limit', '5h limit')):
+    if allow_quota and any(x in lower for x in ('rate_limit', 'rate limit', "hit your limit", 'usage limit', 'usage_limit', '5-hour limit', '5h limit')):
         return 'usage_limit'
     return 'failed'
 
@@ -487,15 +494,46 @@ def _classify_devin(events, error, code):
 
 
 def classify(provider, output, error, code):
-    parsed = _classify(provider, output, error, code)
+    events = _events(output)
+    parsed = _classify(provider, events, error, code)
     if provider == 'claude':
-        parsed.usage, parsed.usage_info = claude_usage(_events(output))
+        parsed.usage, parsed.usage_info = claude_usage(events)
     return parsed
 
 
-def _classify(provider, output, error, code):
+def _codex_answer(events):
+    """Accept the final answer of a single completed exec turn, never progress."""
+    answer = None
+    started = completed = final = False
+    for event in events:
+        kind = event.get('type')
+        if kind == 'turn.started':
+            if started or completed or answer is not None:
+                return None
+            started = True
+        elif kind == 'turn.completed':
+            if completed or event.get('status') not in (None, 'completed', 'success', 'succeeded') or event.get('error'):
+                return None
+            completed = True
+        elif kind == 'item.completed':
+            item = event.get('item')
+            if completed or final or not isinstance(item, dict):
+                return None
+            if item.get('type') != 'agent_message' or item.get('phase') == 'commentary':
+                continue
+            # Legacy streams label neither progress nor the last answer.
+            text = item.get('text')
+            if item.get('phase') not in (None, 'final_answer') or not isinstance(text, str):
+                return None
+            answer = text
+            final = item.get('phase') == 'final_answer'
+    if completed and answer and answer.strip():
+        return answer
+    return None
+
+
+def _classify(provider, events, error, code):
     """Inspect provider control records only, never tool-result text for fallback."""
-    events = _events(output)
     if provider == 'devin':
         return _classify_devin(events, error, code)
     if provider == 'cursor':
@@ -528,8 +566,12 @@ def _classify(provider, output, error, code):
                 return Result('permission_denied', text, usage=usage, actual_model=actual_model, model_verified=model_verified)
             if terminal.get('subtype') in ('error_max_budget_usd', 'error_max_turns'):
                 return Result('budget_exhausted', text, usage=usage, actual_model=actual_model, model_verified=model_verified)
-            if not terminal.get('is_error') and terminal.get('subtype') == 'success' and code == 0:
-                if isinstance(terminal.get('structured_output'), dict):
+            if not terminal.get('is_error') and terminal.get('subtype') == 'success':
+                if code != 0:
+                    return Result(_error_status(error, allow_quota=False), error, usage, actual_model, model_verified)
+                if 'structured_output' in terminal:
+                    if not isinstance(terminal['structured_output'], dict):
+                        return Result('failed', 'Invalid structured result', usage, actual_model, model_verified)
                     text = json.dumps(terminal['structured_output'], ensure_ascii=False)
                 if not text.strip():
                     return Result('failed', 'Provider returned an empty terminal result',
@@ -538,28 +580,31 @@ def _classify(provider, output, error, code):
             terminal_error = '\n'.join(part for part in
                                       (text, json.dumps(terminal['errors']) if terminal.get('errors') else '')
                                       if part)
-            status = _error_status(terminal_error)
+            provider_error = terminal.get('is_error') is True or str(terminal.get('subtype')).startswith('error')
+            status = _error_status(terminal_error, allow_quota=provider_error)
             if status != 'failed':
                 return Result(status, text, usage=usage, actual_model=actual_model, model_verified=model_verified)
         for e in reversed(events):
             if e.get('type') == 'assistant' and e.get('error'):
                 return Result(_error_status(str(e['error'])), str(e['error']), usage=usage,
                               actual_model=actual_model, model_verified=model_verified)
-            if e.get('type') == 'rate_limit_event' and e.get('rate_limit_info', {}).get('status') == 'rejected':
+            info = e.get('rate_limit_info')
+            if e.get('type') == 'rate_limit_event' and isinstance(info, dict) and info.get('status') == 'rejected':
                 return Result('usage_limit', 'Provider rejected the request at its usage limit', usage=usage,
                               actual_model=actual_model, model_verified=model_verified)
         message = '\n'.join(part for part in (terminal_error, error) if part)
-        return Result(_error_status(message), message, usage=usage, actual_model=actual_model, model_verified=model_verified)
-    text = '\n'.join(e['item'].get('text', '') for e in events
-                     if e.get('type') == 'item.completed' and e.get('item', {}).get('type') == 'agent_message')
+        return Result(_error_status(message, allow_quota=False), message, usage=usage,
+                      actual_model=actual_model, model_verified=model_verified)
     failed = next((e for e in reversed(events) if e.get('type') == 'turn.failed'), None)
     if failed:
         message = json.dumps(failed.get('error', {}))
-        return Result(_error_status(message), message, actual_model=actual_model, model_verified=model_verified)
-    terminal = next((e for e in reversed(events) if e.get('type') == 'turn.completed'), None)
-    if terminal and code == 0 and text:
+        return Result(_error_status(message), message, failed.get('usage'), actual_model, model_verified)
+    terminal = next((e for e in reversed(events) if e.get('type') == 'turn.completed'), {})
+    text = _codex_answer(events)
+    if code == 0 and text:
         return Result('completed', text, terminal.get('usage'), actual_model, model_verified)
-    return Result(_error_status(error), error, actual_model=actual_model, model_verified=model_verified)
+    return Result(_error_status(error), error or 'No unambiguous completed Codex answer',
+                  terminal.get('usage'), actual_model, model_verified)
 
 
 def build_command(provider, mode, model, effort, *, add_dirs=(), output_schema=None):
@@ -760,9 +805,9 @@ def review_verdict(text):
     try:
         text = text.strip()
         fenced = re.fullmatch(r'```(?:json)?\s*\n(.*?)\n```', text, flags=re.S)
-        value = json.loads(fenced.group(1) if fenced else text)
-        if not isinstance(value, dict) or value.get('verdict') not in {
-                'approve', 'request_changes', 'incomplete'}:
+        value = json.loads(fenced.group(1) if fenced else text, object_pairs_hook=_unique_fields)
+        if not isinstance(value, dict) or value.get('verdict') not in (
+                'approve', 'request_changes', 'incomplete'):
             return 'review_incomplete'
         verdict = value.get('verdict')
         if not isinstance(value.get('findings'), list) or not isinstance(value.get('limitations'), list):
@@ -772,7 +817,7 @@ def review_verdict(text):
         for finding in value['findings']:
             if not isinstance(finding, dict):
                 return 'review_incomplete'
-            if finding.get('severity') not in {'high', 'medium', 'low'}:
+            if finding.get('severity') not in ('high', 'medium', 'low'):
                 return 'review_incomplete'
             location = finding.get('file')
             if not isinstance(location, str) or not re.fullmatch(r'.+:[1-9]\d*', location.strip()):
