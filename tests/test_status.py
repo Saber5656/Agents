@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from harness.status import build_status
+from harness.status import build_status, emit_status
+from harness.lifecycle import LifecycleStore
 from harness.service import SCHEMA
 from harness.tasks import TaskStore
 
@@ -191,6 +193,59 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(task_view["stages"]["publication"], "main_synced")
         self.assertEqual(task_view["publication_evidence"]["receipt"], str(receipt))
 
+    def test_cloud_only_snapshot_is_uncertain_without_download(self):
+        with self.store() as store:
+            store.create_task(purpose="offline task")
+        for offline in (self.db, Path(str(self.db) + "-wal")):
+            with self.subTest(file=offline.name):
+                if offline != self.db:
+                    offline.touch()
+                with mock.patch("harness.status.is_dataless",
+                                side_effect=lambda path: path == offline), \
+                        mock.patch.object(Path, "read_bytes", side_effect=AssertionError("download")):
+                    result = build_status(db_path=self.db, service_db_path=None)
+                self.assertEqual(result["sources"]["tasks"]["state"], "uncertain")
+                self.assertTrue(result["uncertain"])
+                self.assertFalse(result["complete"])
+
+    def test_cloud_only_receipt_is_skipped_without_losing_other_evidence(self):
+        remote = self.vault / "remote.json"
+        remote.write_text("{}")
+        local = self.vault / "local.json"
+        local.write_text(json.dumps({"repository": "org/repo", "stage": "pushed",
+                                     "status": "published", "published_sha": "b" * 40}))
+        with self.store() as store:
+            store.create_task(purpose="local", repository="org/repo",
+                              completion_evidence=[str(remote), str(local)])
+            store.create_task(purpose="remote", repository="org/repo",
+                              completion_evidence=[str(remote)])
+        reads = []
+        original = Path.read_text
+
+        def read_once(path, *args, **kwargs):
+            self.assertNotEqual(path, remote)
+            reads.append(path)
+            return original(path, *args, **kwargs)
+
+        with mock.patch("harness.status.is_dataless", side_effect=lambda p: p == remote), \
+                mock.patch.object(Path, "read_text", read_once):
+            views = build_status(db_path=self.db, service_db_path=None)["tasks"]
+        by_name = {v["purpose"]: v["publication_evidence"] for v in views}
+        self.assertEqual(by_name["local"]["state"], "published")
+        self.assertEqual(by_name["remote"]["state"], "unknown")
+        self.assertIn("locally", by_name["remote"]["reason"])
+        self.assertEqual(reads.count(local), 1)
+
+    def test_non_path_evidence_does_not_hide_a_readable_receipt(self):
+        local = self.vault / "publication.json"
+        local.write_text(json.dumps({"publication_readback": {"repository": "org/repo",
+                                                               "commit": "b" * 40, "merged": True}}))
+        with self.store() as store:
+            store.create_task(purpose="mixed", repository="org/repo",
+                              completion_evidence=["detailed result " * 45, str(local)])
+        view = build_status(db_path=self.db, service_db_path=None)["tasks"][0]
+        self.assertEqual(view["stages"]["publication"], "merged")
+
     def test_publication_receipt_states_distinguish_merged_and_pushed(self):
         merged_receipt = self.root / "vault" / "merged-receipt.json"
         commit = "b" * 40
@@ -318,62 +373,170 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(retry_job["updates"][0]["evidence_links"], ["vault://retry"])
         self.assertEqual(service_db.read_bytes(), before)
 
-    def test_auth_blocker_is_separate_from_technical_retries_and_keeps_schedule(self):
-        service_db = self.root / ".local" / "service-auth-retry.sqlite3"
-        service_db.parent.mkdir()
-        with sqlite3.connect(service_db) as conn:
+    def service_jobs(self, *jobs):
+        db = self.root / "service-waits.sqlite3"
+        with sqlite3.connect(db) as conn:
             conn.executescript(SCHEMA)
-            conn.execute("INSERT INTO service_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                         ("job-auth-retry", "task-auth-retry", str(self.root / "work"),
-                          str(self.root / "run"), "default", "prompt", "context", "gpt-5.6-luna",
-                          "low", 300, 30, 3600, "needs_verification", 19,
-                          "2099-01-01T00:00:00+00:00", "subscription login is not authenticated",
-                          "2026-01-01", "2026-01-01"))
-            conn.commit()
-        result = build_status(db_path=None, service_db_path=service_db)
-        service = result["service"]
-        self.assertEqual(service["retries"], [])
-        self.assertEqual(service["auth_required"][0]["next_attempt_at"], "2099-01-01T00:00:00+00:00")
-        self.assertIn("restore the subscription", result["next_actions"][0]["action"])
-        self.assertIn("2099-01-01", result["next_actions"][0]["action"])
+            for job_id, task_id, state, error, retry in jobs:
+                conn.execute("INSERT INTO service_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                             (job_id, task_id, str(self.root / job_id), str(self.root / "run"),
+                              "default", "prompt", "context", "gpt-5.6-luna", "low", 300,
+                              30, 3600, state, 1, retry, error, "2026-01-01", "2026-01-01"))
+        return db
 
-    def test_needs_verification_auth_error_overlays_task_state_without_false_completion(self):
+    def test_auth_blocker_is_separate_from_technical_retries_and_keeps_schedule(self):
+        retry = "2099-01-01T00:00:00+00:00"
+        db = self.service_jobs(("job", "task", "needs_verification",
+                                "subscription login is not authenticated", retry))
+        result = build_status(db_path=None, service_db_path=db)
+        self.assertEqual(result["service"]["retries"], [])
+        self.assertEqual(result["service"]["auth_required"][0]["next_attempt_at"], retry)
+        self.assertIn("restore the subscription", result["next_actions"][0]["action"])
+        self.assertIn(retry, result["next_actions"][0]["action"])
+
+    def test_verification_auth_error_preserves_history_and_avoids_duplicate_actions(self):
         with self.store() as store:
             task = store.create_task(purpose="auth verification", execution_status="needs_verification",
                                      acceptance_evidence=["acceptance"])
-        service_db = self.root / ".local" / "service-auth-task.sqlite3"
-        service_db.parent.mkdir()
-        with sqlite3.connect(service_db) as conn:
-            conn.executescript(SCHEMA)
-            conn.execute("INSERT INTO service_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                         ("job-auth-task", task["id"], str(self.root / "work"), str(self.root / "run"),
-                          "default", "prompt", "context", "gpt-5.6-luna", "low", 300, 30, 3600,
-                          "needs_verification", 1, "2099-01-01T00:00:00+00:00",
-                          "subscription login is not authenticated", "2026-01-01", "2026-01-01"))
-            conn.commit()
-        view = build_status(db_path=self.db, service_db_path=service_db)["tasks"][0]
+        db = self.service_jobs(("job", task["id"], "needs_verification",
+                                "subscription login is not authenticated", "2099-01-01T00:00:00+00:00"))
+        result = build_status(db_path=self.db, service_db_path=db)
+        view = result["tasks"][0]
         self.assertEqual(view["lifecycle"], "auth_failed")
         self.assertIn("2099-01-01", view["next_action"])
         self.assertFalse(view["stages"]["usable"])
+        self.assertEqual(len(result["next_actions"]), 1)
+        with sqlite3.connect(db) as conn:
+            conn.execute("UPDATE service_jobs SET state='verifying'")
+        refreshed = build_status(db_path=self.db, service_db_path=db)
+        self.assertEqual(refreshed["service"]["auth_required"], [])
+        self.assertEqual(refreshed["tasks"][0]["lifecycle"], "running")
 
-    def test_verified_task_keeps_issueization_action_when_service_has_stale_error(self):
+    def test_waits_respect_holds_terminal_states_and_unrelated_diagnostics(self):
+        db = self.service_jobs(
+            ("hold", "held", "held", "login refused by security policy", None),
+            ("perm", "denied", "blocked", "unauthorized", None),
+            ("done", "done", "completed", "subscription login is not authenticated", None),
+            ("gone", "gone", "cancelled", "auth_error", None),
+            ("review", "review", "retry", "author feedback unavailable", None),
+            ("policy", "policy", "retry", "authorization denied", None),
+            ("signin", "active", "retry", "auth_error", None))
+        result = build_status(db_path=None, service_db_path=db)
+        for name, ids in (("holds", {"hold", "perm"}), ("retries", {"review", "policy"}),
+                          ("auth_required", {"signin"})):
+            with self.subTest(name=name):
+                self.assertEqual({j["id"] for j in result["service"][name]}, ids)
+
+    def test_active_hold_is_not_reported_as_a_login_or_retry(self):
         with self.store() as store:
-            task = store.create_task(purpose="verified task", execution_status="verified",
-                                     acceptance_evidence=["acceptance"], completion_evidence=["receipt"])
-            store.add_acceptance_evidence(task["id"], "acceptance", verified=True)
-        service_db = self.root / ".local" / "service-stale.sqlite3"
-        service_db.parent.mkdir()
-        with sqlite3.connect(service_db) as conn:
-            conn.executescript(SCHEMA)
-            conn.execute("INSERT INTO service_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                         ("job-stale", task["id"], str(self.root / "work"), str(self.root / "run"),
-                          "default", "prompt", "context", "gpt-5.6-luna", "low", 300, 30, 3600,
-                          "needs_verification", 1, "2099-01-01T00:00:00+00:00",
-                          "subscription login is not authenticated", "2026-01-01", "2026-01-01"))
-            conn.commit()
-        view = build_status(db_path=self.db, service_db_path=service_db)["tasks"][0]
-        self.assertEqual(view["lifecycle"], "awaiting_verification")
-        self.assertNotIn("restore the subscription", view["next_action"] or "")
+            task = store.create_task(purpose="blocked", execution_status="running")
+        db = self.service_jobs(("job", task["id"], "held", "login blocked by security", None))
+        result = build_status(db_path=self.db, service_db_path=db)
+        self.assertEqual(result["tasks"][0]["lifecycle"], "held")
+        self.assertEqual(len(result["next_actions"]), 1)
+        self.assertIn("cost", result["next_actions"][0]["action"])
+
+    def test_permission_denied_does_not_demand_a_new_login(self):
+        with self.store() as store:
+            store.create_task(purpose="permission", execution_status="permission_denied")
+        view = build_status(db_path=self.db, service_db_path=None)["tasks"][0]
+        self.assertEqual(view["lifecycle"], "permission_denied")
+        self.assertIn("permission", view["next_action"])
+
+    def test_verified_task_keeps_next_action_when_service_has_stale_error(self):
+        receipt = self.vault / "receipt.json"
+        receipt.write_text(json.dumps({"publication_readback": {
+            "repository": "org/repo", "commit": "a" * 40, "main": "a" * 40}}))
+        with self.store() as store:
+            for value in ("missing", str(receipt)):
+                task = store.create_task(purpose=value, repository="org/repo",
+                                         execution_status="verified", acceptance_evidence=["acceptance"],
+                                         completion_evidence=[value])
+                store.add_acceptance_evidence(task["id"], "acceptance", verified=True)
+        original = build_status(db_path=self.db, service_db_path=None)["tasks"]
+        jobs = [(str(n), task["task_id"], "completed", "not authenticated", None)
+                for n, task in enumerate(original)]
+        result = build_status(db_path=self.db, service_db_path=self.service_jobs(*jobs))
+        self.assertEqual(result["service"]["auth_required"], [])
+        for task in result["tasks"]:
+            if task["purpose"] == "missing":
+                self.assertEqual(task["lifecycle"], "awaiting_verification")
+                self.assertNotIn("restore the subscription", task["next_action"])
+            else:
+                self.assertEqual(task["lifecycle"], "verified")
+                self.assertEqual(task["next_action"], task["issueization_next_action"])
+            self.assertIsNone(task["last_error"])
+
+    def task_with_registry(self):
+        proof = self.vault / "receipt.json"
+        proof.write_text(json.dumps({"publication_readback": {
+            "repository": "org/repo", "commit": "a" * 40, "main": "a" * 40}}))
+        with self.store() as store:
+            task = store.create_task(purpose="linked", repository="org/repo", work_unit="unit",
+                                     execution_status="verified", acceptance_evidence=["ok"],
+                                     completion_evidence=[str(proof)])
+            store.add_acceptance_evidence(task["id"], "ok", verified=True)
+        registry = LifecycleStore(self.vault / "lifecycle.json", vault_root=self.vault)
+        (self.root / "work").mkdir()
+        registry.register("unit", purpose="test", repository="org/repo", project_id="p",
+                          host_id="local", worktree=self.root / "work", base_oid="a" * 40,
+                          task_ids=[task["id"]])
+        return registry
+
+    def test_pending_chat_keeps_verified_product_separate_from_delivery(self):
+        registry = self.task_with_registry()
+        registry.claim_chat_create("unit", "private prompt")
+        first = build_status(db_path=self.db, lifecycle_path=registry.path)
+        self.assertEqual(first["tasks"][0]["chat_reconciliation"][0]["state"], "creating")
+        registry.update("unit", lambda u: u["chat"].update(
+            state="pending", client_thread_id="client-only", requested_prompt="private prompt"))
+        before = {f.name: f.read_bytes() for f in self.vault.iterdir() if f.is_file()}
+        view = build_status(db_path=self.db, lifecycle_path=registry.path)
+        self.assertFalse(view["complete"])
+        self.assertEqual(view["tasks"][0]["lifecycle"], "verified")
+        self.assertEqual(view["tasks"][0]["chat_reconciliation"], [
+            {"work_unit": "unit", "operation": "create", "state": "pending"}])
+        self.assertNotIn("client-only", emit_status(view, as_json=True))
+        self.assertNotIn("private prompt", emit_status(view, as_json=True))
+        self.assertIn("reconcile chat create", emit_status(view))
+        self.assertEqual(before, {f.name: f.read_bytes() for f in self.vault.iterdir() if f.is_file()})
+        registry.update("unit", lambda u: u["chat"].update(state="ready", ready_thread_id="ready"))
+        self.assertTrue(build_status(db_path=self.db, lifecycle_path=registry.path)["complete"])
+
+    def test_chat_actions_recover_on_the_same_task_and_cli(self):
+        from harness.runner import main
+        registry = self.task_with_registry()
+        registry.update("unit", lambda u: u["chat"].update(state="ready", ready_thread_id="ready"))
+        for key, operation in (("handoff", "handoff"), ("archive_receipt", "archive"),
+                               ("unarchive_receipt", "restore")):
+            with self.subTest(key=key):
+                registry.update("unit", lambda u: u["chat"].update({key: {"state": "ambiguous"}}))
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+                    self.assertEqual(main(["status", "--db", str(self.db), "--lifecycle",
+                                           str(registry.path), "--json"]), 0)
+                view = json.loads(output.getvalue())
+                self.assertEqual(view["sources"]["lifecycle"]["state"], "available")
+                self.assertEqual(view["tasks"][0]["chat_reconciliation"][0]["operation"], operation)
+                self.assertFalse(view["complete"])
+                registry.update("unit", lambda u: u["chat"].update({key: None}))
+
+    def test_requested_lifecycle_source_is_read_only_and_uncertain_on_bad_data(self):
+        registry = self.task_with_registry()
+        path = self.vault / "other.json"
+        for content in (None, "{", '{"version":1,"work_units":{"unit":[]}}'):
+            with self.subTest(content=content):
+                if content is not None:
+                    path.write_text(content)
+                result = build_status(db_path=self.db, lifecycle_path=path)
+                self.assertTrue(result["uncertain"])
+                self.assertFalse(result["complete"])
+                self.assertEqual(path.exists(), content is not None)
+                self.assertFalse(path.with_suffix(".json.lock").exists())
+        registry.update("unit", lambda u: u.update(repository="another/repo"))
+        other = build_status(db_path=self.db, lifecycle_path=registry.path)
+        self.assertTrue(other["uncertain"])
+        self.assertFalse(other["tasks"][0]["chat_reconciliation"])
+        self.assertTrue(build_status(db_path=self.db)["complete"])
 
     def test_missing_and_corrupt_sources_are_uncertain_without_initialization(self):
         missing = self.root / "missing.sqlite3"

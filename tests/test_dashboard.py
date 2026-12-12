@@ -87,6 +87,14 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(rows['done']['next_action'])
         self.assertEqual(rows['cancelled']['category'], 'closed')
 
+    def test_permission_and_cost_holds_are_separate_from_sign_in(self):
+        states = {'permission_denied': 'Permission denied', 'held': 'Cost or security hold',
+                  'auth_failed': 'Sign-in needed'}
+        tasks = [self.task(task_id=state, lifecycle=state) for state in states]
+        rows = self.refresh(self.report(tasks))['tasks']
+        self.assertEqual({row['id']: row['status_label'] for row in rows}, states)
+        self.assertTrue(all(row['category'] == 'attention' for row in rows))
+
     def test_missing_sources_are_visible_not_false_empty_success(self):
         result = self.refresh(self.report())
         self.assertTrue(any('service' in str(w).lower() for w in result['warnings']))
@@ -144,6 +152,18 @@ class DashboardTests(unittest.TestCase):
         for item in data['tasks'][0]['evidence']:
             self.assertEqual(item['availability'], 'unsupported')
             self.assertIsNone(self.app.evidence(item['id']))
+
+    def test_cloud_only_evidence_is_unavailable_even_if_evicted_after_refresh(self):
+        (self.vault / 'note.md').write_text('local')
+        report = self.report([self.task(evidence_links=['vault://note.md'])])
+        item = self.refresh(report)['tasks'][0]['evidence'][0]
+        self.assertEqual(item['availability'], 'available')
+        with patch('harness.dashboard.is_dataless', return_value=True), \
+                patch('harness.dashboard.os.open', side_effect=AssertionError('download')):
+            self.assertIsNone(self.app.evidence(item['id']))
+            remote = self.refresh(report)['tasks'][0]['evidence'][0]
+            self.assertEqual(remote['availability'], 'unavailable')
+            self.assertIsNone(self.app.evidence(remote['id']))
 
     def test_evidence_is_revalidated_before_reading_and_binary_is_not_returned(self):
         path = self.vault/'safe.md'
