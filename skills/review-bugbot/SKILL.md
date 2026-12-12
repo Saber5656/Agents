@@ -11,14 +11,13 @@ updated: 2026-09-08
 ---
 # Bug-focused review
 
-This is a scope preset for an explicitly requested bug review. It uses the
-same single local review owner as `/review`, with role `tech-reviewer`; it does
-not invoke a historical Bugbot subagent or an external review service.
+Give a bounded bug investigation to `python3 -m harness delegate --kind review`
+with the failing scenario and evidence. Use `python -m harness.runner review`
+with `--role tech-reviewer` when the named role is needed. Choose one route,
+reuse the result for unchanged evidence and avoid external bots.
 
-Run one provider/model/effort selected by the caller through
-`python -m harness.runner review`. The review process is read-only: no edit,
-write, shell mutation, network publication, or extra agent is allowed. Return
-the current review JSON schema with `verdict`, `findings`, and `limitations`.
+Keep this review read-only. Do not edit, run mutations, publish findings or
+start another agent. Return the current review JSON schema with `verdict`, `findings`, and `limitations`.
 Each finding must include `severity`, `file`, `issue`, and non-empty `evidence`.
 The main agent owns disposition and repair.
 

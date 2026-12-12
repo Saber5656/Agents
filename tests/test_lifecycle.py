@@ -328,6 +328,162 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.chat.send("wu-1", "follow-up", self.backend)["state"], "ready")
         self.assertEqual(calls, [1])
 
+    def test_native_idle_and_active_readbacks_keep_the_assignment_scoped(self):
+        created = self.backend.create_thread
+        def native(**payload):
+            row = created(**payload)
+            self.backend.threads[0]["status"] = {"type": "idle"}
+            return row
+        self.backend.create_thread = native
+        self.assertEqual(self.chat.create("wu-1", "draft only", self.backend)["state"], "ready")
+        initial = self.backend.threads[0]["prompt"]
+        self.assertIn(str(self.worktree), initial)
+        self.assertIn("feat/task", initial)
+        self.assertIn("task-1", initial)
+        self.assertIn("org/repo#14", initial)
+        self.assertIn("draft only", initial)
+        self.assertIn("publication", initial.lower())
+        self.backend.threads[0]["status"] = {"type": "active", "activeFlags": []}
+        result = self.chat.handoff("wu-1", "No push. Check this file.", self.backend)
+        self.assertEqual(result["ready_thread_id"], "fork-1")
+        self.assertFalse(self.backend.send_calls)
+        prompt = self.backend.fork_calls[0][1]
+        self.assertIn("feat/task", prompt)
+        self.assertEqual(prompt.count("No push. Check this file."), 1)
+
+    def test_pending_native_list_id_resolves_only_after_matching_readback(self):
+        pending = {"clientThreadId": "client-new-thread:one", "threadId": None}
+        self.backend.create_thread = mock.Mock(return_value=pending)
+        self.assertEqual(self.chat.create("wu-1", "initial", self.backend)["state"], "pending")
+        row = {"id": "real-chat", "kind": "codex", "status": "idle",
+               "cwd": str(self.worktree), "base_oid": self.base, "hostId": "host-1",
+               "task_ids": ["task-1", "task-2"], "prompt": self.unit["chat"]["marker"]}
+        self.backend.threads.append(row)
+        self.backend.read_thread = mock.Mock(return_value=dict(row))
+        result = self.chat.reconcile("wu-1", self.backend)
+        self.assertEqual(result["ready_thread_id"], "real-chat")
+        self.backend.read_thread.assert_called_once_with("real-chat", host_id="host-1")
+
+    def test_rejects_client_id_masquerading_as_ready(self):
+        client = "client-new-thread:example"
+        self.backend.create_thread = mock.Mock(return_value={"threadId": client, "clientThreadId": client})
+        self.backend.read_thread = mock.Mock()
+        result = self.chat.create("wu-1", "initial", self.backend)
+        self.assertEqual(result["state"], "pending")
+        self.backend.read_thread.assert_not_called()
+
+    def test_ready_readback_must_prove_host_and_respect_project(self):
+        row = self.backend.create_thread(prompt="x", work_unit_id="wu-1", project_id="project-1",
+                                         host_id="host-1", worktree=str(self.worktree), base_oid=self.base)
+        for variant in ({k: v for k, v in row.items() if k != "hostId"}, dict(row, projectId="wrong")):
+            with self.subTest(variant=variant), self.assertRaises(LifecycleError):
+                self.chat._verify_thread(self.unit, variant, require_ready=True)
+
+    def save_delivery(self):
+        context = self.vault / "context.json"
+        context.write_text("saved context")
+        self.registry.set_delivery("wu-1", merged=True, main_synced=True,
+                                   context_saved=True, context_path=context)
+
+    def test_archive_rejects_unfinished_native_turns_and_unknown_status(self):
+        self.chat.create("wu-1", "initial", self.backend)
+        self.save_delivery()
+        row = self.backend.threads[0]
+        for status, turn in (({"type": "active"}, None), ("idle", {"status": "inProgress"}),
+                             ("idle", {"status": "interrupted"}), ("notLoaded", None),
+                             ("idle", {"status": "failed"})):
+            with self.subTest(status=status, turn=turn):
+                row.update(status=status, current_turn=turn, archived=False)
+                with self.assertRaises(LifecycleError):
+                    self.chat.archive("wu-1", self.backend)
+        self.assertEqual(self.backend.archive_calls, 0)
+
+    def test_archive_cannot_overtake_an_unreconciled_handoff(self):
+        self.chat.create("wu-1", "initial", self.backend)
+        self.save_delivery()
+        self.backend.send_message = mock.Mock(side_effect=OSError("lost response"))
+        with self.assertRaises(LifecycleError):
+            self.chat.send("wu-1", "recheck", self.backend)
+        with self.assertRaises(LifecycleError):
+            self.chat.archive("wu-1", self.backend)
+        self.assertEqual(self.backend.archive_calls, 0)
+
+    def test_unarchive_requires_positive_readback_when_archive_status_is_missing(self):
+        self.chat.create("wu-1", "initial", self.backend)
+        self.save_delivery()
+        self.chat.archive("wu-1", self.backend)
+        row = self.backend.threads[0]
+        def uncertain(*args, **kwargs):
+            row.pop("archived")
+            row["status"] = {"type": "notLoaded"}
+        self.backend.unarchive_thread = uncertain
+        with self.assertRaises(LifecycleError):
+            self.chat.unarchive("wu-1", self.backend)
+        self.assertEqual(self.registry.get("wu-1")["chat"]["unarchive_receipt"]["state"], "ambiguous")
+        with self.assertRaises(LifecycleError):
+            self.chat.unarchive("wu-1", self.backend)
+
+    def test_archived_status_without_boolean_is_not_a_new_ready_thread(self):
+        row = self.backend.create_thread(prompt="initial", work_unit_id="wu-1", project_id="project-1",
+                                         host_id="host-1", worktree=str(self.worktree), base_oid=self.base)
+        self.backend.threads[0].pop("archived")
+        self.backend.threads[0]["status"] = {"type": "archived"}
+        self.backend.create_thread = mock.Mock(return_value=row)
+        self.assertEqual(self.chat.create("wu-1", "initial", self.backend)["state"], "archived")
+
+    def test_archive_intent_is_durable_before_backend_calls(self):
+        self.chat.create("wu-1", "initial", self.backend)
+        self.save_delivery()
+        original = self.backend.archive_thread
+        seen = []
+
+        def observe(thread_id, **kwargs):
+            seen.append(self.registry.get("wu-1")["chat"]["archive_receipt"])
+            original(thread_id, **kwargs)
+
+        self.backend.archive_thread = observe
+        self.chat.archive("wu-1", self.backend)
+        self.assertTrue(seen[0])
+        self.assertEqual(seen[0]["state"], "creating")
+        self.assertEqual(seen[0]["thread_id"], "thread-1")
+
+    def test_escaped_app_assignment_marker_still_requires_identity_readback(self):
+        from html import escape
+        self.backend.fail_create_once = True
+        self.chat.create("wu-1", "initial", self.backend)
+        self.backend.threads.append({
+            "threadId": "actual", "hostId": "host-1", "status": "idle", "archived": False,
+            "cwd": str(self.worktree), "base_oid": self.base,
+            "prompt": escape(self.unit["chat"]["marker"])})
+        self.assertEqual(self.chat.reconcile("wu-1", self.backend)["ready_thread_id"], "actual")
+        self.backend.threads[0]["hostId"] = "elsewhere"
+        with self.assertRaises(LifecycleError):
+            self.chat.reconcile("wu-1", self.backend)
+
+    def test_lost_archive_response_reconciles_without_second_archive(self):
+        self.chat.create("wu-1", "initial", self.backend)
+        self.save_delivery()
+        archive = self.backend.archive_thread
+
+        def lose_response(*args, **kwargs):
+            archive(*args, **kwargs)
+            raise OSError("lost response")
+
+        self.backend.archive_thread = lose_response
+        with self.assertRaises(LifecycleError):
+            self.chat.archive("wu-1", self.backend)
+        self.assertEqual(self.registry.get("wu-1")["chat"]["archive_receipt"]["state"], "ambiguous")
+        self.assertEqual(self.chat.archive("wu-1", self.backend)["state"], "archived")
+        self.assertEqual(self.backend.archive_calls, 1)
+
+    def test_archived_thread_rejects_handoff_without_sending(self):
+        self.chat.create("wu-1", "initial", self.backend)
+        self.save_delivery()
+        self.chat.archive("wu-1", self.backend)
+        with self.assertRaises(LifecycleError):
+            self.chat.handoff("wu-1", "new scope", self.backend)
+        self.assertFalse(self.backend.send_calls)
+
     def test_archive_requires_delivery_context_and_remote_identity_then_unarchive_restores(self):
         self.chat.create("wu-1", "initial", self.backend)
         with self.assertRaises(LifecycleError):

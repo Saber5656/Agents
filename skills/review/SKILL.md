@@ -11,15 +11,19 @@ updated: 2026-09-08
 ---
 # Review
 
-Use this entrypoint when the user explicitly requests a review. The local
-`python -m harness.runner review` command is the single review owner. Do not
-ask which bot to start, launch a subagent, edit the workspace, run mutation
-commands, or post a review result.
+Use one read-only execution per review scope. For a bounded review, use
+`python3 -m harness delegate --kind review` with the workspace, short brief,
+acceptance criterion and any required `--evidence-file` inputs. For a named
+role or explicit model settings use `python -m harness.runner review` with
+`--role tech-reviewer` or the requested role, such as `tech-security`.
+Both routes use the same runner. Select one route and reuse the result for
+unchanged evidence, including incomplete responses.
 
-The caller chooses exactly one provider, model, effort, workspace, prompt, and
-role. A normal review uses `tech-reviewer`; a security-scoped review uses
-`tech-security`. Provider fallback is a caller choice and each attempt remains
-separately identified. Do not silently replace the requested model or scope.
+The lead selects the scope and checks findings independently of the author.
+Use the configured Claude-first route with quota-only fallback, or record the
+reason for direct Codex selection. Preserve explicit provider limits. Avoid
+extra reviewers, workspace edits, mutation commands and external posts during
+the review.
 
 The worker may read the selected workspace through the provider's read-only
 surface. Its terminal output must be one JSON object:
@@ -40,7 +44,7 @@ surface. Its terminal output must be one JSON object:
 ```
 
 An approval requires an empty findings list. A finding requires severity,
-location, issue, and non-empty evidence. Empty, malformed, question-only, or
+one `path:line` with a single positive line number, issue, and non-empty evidence. Empty, malformed, question-only, or
 provider-success text is `incomplete`. The main agent decides whether a
 finding is adopted, rejected, or separated and performs any repair.
 

@@ -37,12 +37,18 @@ per-process `X-Dashboard-Token`, inserted into the initial HTML page. Page asset
 load normally so the browser can receive that token. This local boundary is not
 remote-access authentication; never expose it through a public tunnel or bind
 it to a network interface.
-`GET /api/evidence/<id>` returns bounded text for known Vault files. Only
-HTTPS links and safely rooted `vault://` files are represented as evidence.
+`GET /api/evidence/<id>` returns bounded text for known Vault files. The dashboard
+can open HTTPS links and files safely rooted inside the configured Vault,
+including both `vault://` references and absolute paths within that root.
+Unsupported references appear as unavailable.
 All responses are `no-store`; there are no mutation endpoints or CORS headers.
 
-The task/service databases are read through the existing stable snapshot
-collector. On a failed task read, the process retains its last good snapshot
+The task and service databases use the stable snapshot collector. On macOS a
+cloud-only database or WAL makes the snapshot uncertain. Cloud-only receipts
+cannot establish publication and cloud-only evidence stays unavailable until
+it is local. The collector checks the macOS file flag before opening a file.
+This check provides no time bound for network storage or a later file eviction.
+On a failed task read, the process retains its last good snapshot
 and original observation time in memory, with a warning. It stores no new task
 database. Missing service or Vault sources remain explicit. Refresh occurs on
 opening, manually, once per minute while visible, and on return after sleep.

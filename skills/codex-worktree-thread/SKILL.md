@@ -1,11 +1,10 @@
 ---
 name: codex-worktree-thread
 description: >
-  Create or fork Codex App chats with worktrees for repository tasks when the user
-  explicitly asks for separate chats. Default to fork_thread + worktree with
-  inherited context. Use create_thread + existing project + worktree only when
-  the user explicitly asks for fresh context. Preserve project grouping and
-  never substitute projectless chats or tmux sessions for repository worktrees.
+  Create or fork user-requested Codex App chats in separate repository
+  worktrees. Keep independent assignments in fresh project chats. Inherit
+  history when requested. Verify the actual chat, project, host and Git
+  checkout before handoff or cleanup.
 user-invocable: true
 allowed-tools: Read, Grep, Bash, tool_search, codex_app.list_projects, codex_app.list_threads, codex_app.create_thread, codex_app.fork_thread, codex_app.read_thread, codex_app.send_message_to_thread, codex_app.set_thread_title
 category: Operation
@@ -17,227 +16,89 @@ argument-hint: "[issue/task/context inheritance]"
 
 # Codex Worktree Thread
 
-Use English for all replies, new chat titles and child prompts. Apply
-`$AGENTS_ROOT/policies/communication.md` even when the user writes in Japanese.
-Treat the Japanese examples below as workflow reference and produce English
-handoffs, preserving exact identifiers and source evidence.
+利用者がCodex Appに作業チャットを分けるよう明示したときに使う。
+通常の作業委任は `python3 -m harness delegate` で行う。チャットの作成、
+メッセージ送信、整理はそれぞれ利用者の依頼範囲とツールの条件に従う。
+言語は `policies/communication.md` に従い、明示された変更を優先する。
 
-このスキルは、Codex App上でrepo作業をissueやタスクごとにworktree付きチャットへ分岐するための運用ゲートである。
-目的は、毎回同じUI配置・同じ文脈継承ルール・同じ初回プロンプトで分岐し、tmuxやprojectless threadによる混乱を避けること。
+## 分け方
 
-## Activation
-
-- ユーザーがissueごとの並行作業チャットを作りたいとき。
-- ユーザーがworktree付きのCodex threadを作りたいとき。
-- ユーザーが親チャットの文脈を引き継ぐかどうかを指定して、作業セッションを分けたいとき。
-- ユーザーがtmux混入、別Project化、thread/worktree対応のズレを避けたいとき。
-- 既に作られたthread/worktreeの挙動差を調査し、今後の標準手順を固定したいとき。
-
-## Non-goals
-
-- このスキルはtmux sessionを作成しない。
-- このスキルはGitHub issueの実装を直接行わない。
-- このスキルはPR作成、commit、pushを行わない。
-- このスキルはrepo作業用threadを `projectless` targetで作成しない。
-- このスキルはCodex App外のターミナルプロセスを、Codex threadの代替として起動しない。
-
-## Core Decision Table
-
-| User intent | Tool pattern | Context | UI placement | Notes |
-|---|---|---|---|---|
-| worktreeで作業分岐、issueごとの並行作業 | `fork_thread` with `environment: { type: "worktree" }` | 親threadの完了済み履歴を継承 | 同じProject配下 | 既定。親のOSS方針、Vault方針、セキュリティ判断を共有したいときに最も安定 |
-| 親文脈なしで同じrepo/Projectに分岐 | `create_thread` with existing `projectId` and `environment: { type: "worktree" }` | 継承なし | 同じProject配下 | ユーザーが「文脈なし」「親チャットを引き継がない」と明示したときだけ |
-| repo作業ではない一般タスクを新規threadにする | `create_thread` with `target: { type: "projectless" }` | 継承なし | 独立Project風に見える | repo worktree分岐では使わない |
-| 同じcheckout内で会話だけ分ける | `fork_thread` with same-directory or no environment | 継承あり | 同じProject配下 | 並行実装には不向き。worktreeが不要と明示されたときだけ |
-| tmuxで別作業者を起動 | 使わない | Codex UIに紐づかない | UIと対応しない | このスキルでは禁止。thread/worktree対応が崩れるため |
-
-## Invariants
-
-1. Codex App thread操作は、まず `tool_search` で `create_thread`、`fork_thread`、`list_projects`、`list_threads`、`send_message_to_thread`、`set_thread_title` を探してから使う。
-2. repo作業の分岐では `projectless` を使わない。必ず既存Project配下に作る。
-3. 親文脈を引き継ぐか不明な場合は、`fork_thread + worktree` を既定にする。
-4. 親文脈なしは、ユーザーが明示した場合だけ `create_thread + existing project + worktree` にする。
-5. `tmux`、手動ターミナル、外部プロセス起動をCodex thread分岐の代替にしない。
-6. `fork_thread` はsource threadの完了済み履歴だけをコピーする。source threadの現在実行中turnや未完了応答はコピーされない。
-7. `fork_thread + worktree` が `pendingWorktreeId` だけを返す場合は、thread IDを捏造しない。必要なら `list_threads` で後から確認する。
-8. `startingState` はツールスキーマ上は使えるが、環境差で失敗する場合がある。失敗したらtmuxやprojectlessへ逃げず、plain worktree fork/createを一度だけ試し、子threadの初回プロンプトでfetch/branch作成を指示する。
-9. 複数issueを並行作成する場合も、issueごとのtitle、branch、初回prompt、pending/thread IDを表で記録する。
-10. 作成後にユーザーへ、どのthreadがどのworktree/branch/issueに対応するかを必ず報告する。
-
-## Hard Safety Rules
-
-| Rule | Reason |
-|---|---|
-| repo worktree分岐で `projectless` を使わない | `projectless` は別Project風に見え、ユーザーが期待するProject groupingとズレる |
-| `projectless` を使う前にrepo作業ではないことを確認する | repo taskで `projectless` を選ぶと、issue/thread/worktreeの対応が追いにくくなる |
-| `projectless` をfallbackにしない | `fork_thread` や `create_thread` の失敗を `projectless` で隠すと、後から原因を追えない |
-| `tmux` でCodex作業者を起動しない | `tmux` はCodex App sidebarのthread/worktree対応に現れず、進捗とcheckoutの対応が崩れる |
-| `tmux` をfallbackにしない | `tmux` へ逃げると、スキルの目的であるCodex App thread管理が失われる |
-| 既存の `tmux` sessionをこのスキルで再利用しない | `tmux` 内のcwdやbranchはCodex Appのthread metadataと一致する保証がない |
-
-## Workflow
-
-### 1. User intentを判定する
-
-次の順に判定する。
-
-| 判定 | 条件 | 選ぶモード |
+| 依頼 | 方法 | 引き継ぐ内容 |
 |---|---|---|
-| `fresh-context` | 「文脈なし」「親チャットを引き継がない」「独立した新規文脈」と明示 | `create_thread + existing project + worktree` |
-| `inherited-context` | 「fork」「引き継ぐ」「同じ流れで」「issueごとに並行」または文脈指定なし | `fork_thread + worktree` |
-| `not-repo-work` | repoやworktreeではない一般的な背景thread | 必要なら `create_thread + projectless` |
-| `ambiguous-project` | Project候補が複数あり、repo対応が判断できない | ユーザーへ確認 |
+| 独立した担当、並行検証、文脈を指定しない作業分担 | 既定は `create_thread` と既存のProject、新しいworktree | 今回の担当範囲と必要な根拠だけ |
+| 親の文脈を継承、同じ会話からfork | `fork_thread` と新しいworktree | 親の完了済み履歴。未完了の依頼と直近の変更は別途伝える |
+| 同じcheckoutで会話だけを分ける明示依頼 | 同じディレクトリにfork | 同一ファイルへの並行書き込みを避ける |
 
-### 2. Codex App toolsをロードする
+関連する複数のIssueを一つの作業単位にまとめてよい。受け入れ条件と結果は
+Issueごとに記録する。リポジトリの作業に `projectless` や `tmux` を使わない。
+チャット分岐自体にコミット、公開、外部投稿、ブランチ削除の権限は含まれない。
 
-`tool_search` で少なくとも次を探す。
+## 作成と照合
 
-```text
-codex_app fork_thread create_thread list_projects list_threads send_message_to_thread set_thread_title worktree project
-```
+1. 利用できるAppツールと現在の引数を調べる。`list_projects` で対象ホストと
+   リポジトリに対応するProjectを特定する。パスと既存の記録でも候補を区別
+   できない場合だけ利用者に確認する。
+2. 作成前に作業ID、Issue、対象ホスト、Project、開始コミット、既存チャットと
+   worktree、権限の範囲を保存する。同じ作業を作成中なら既存の結果を照合する。
+   AppとGitの両方で同じworktreeを新規作成しない。
+3. 新規作業は `create_thread` に初回の `prompt` と次の `target` を渡す。
+   依頼で指定された開始ブランチを使う場合は、現行のスキーマで対応する
+   `startingState` を指定する。準備前に書き込みを始めないよう初回の指示に含める。
 
-該当ツールが使えない場合は、tmuxやshell起動で代替せず、ツール不足として停止する。
+   ```json
+   {"type":"project","projectId":"<existing project ID>","environment":{"type":"worktree"}}
+   ```
 
-### 3. inherited-context mode: fork_threadを使う
+4. 継承を指定された場合は `fork_thread` の `environment` に
+   `{"type":"worktree"}` を渡す。親を指定された場合は `threadId` を照合する。
+   この操作だけで新しい担当範囲は送られない。準備後に、送信が許可されている
+   場合に限り、未完了の要件と担当範囲を明示した指示を一度送る。
+5. `clientThreadId` や `pendingWorktreeId` は準備中の識別子。実際の
+   `threadId` として読み取り、送信、タイトル変更に使わない。作成応答の消失、
+   タイムアウト、開始状態のエラーだけで再作成しない。通知や `list_threads`
+   の履歴と保存した記録を比較し、別の作業と区別できるまで保留する。
+6. `read_thread` とGitで実際のID、ホスト、Project、作業ディレクトリ、
+   開始コミットとブランチを照合する。作成直後のdetached HEADは記録し、
+   必要な作業ブランチを確定してから編集する。必要に応じてAppの手順で
+   worktreeをこの会話に関連付ける。初回指示の受理は作業完了を意味しない。
+7. 送信の結果が不明なときは、履歴の作業マーカーと直近の指示を照合する。
+   引き継ぎ済みの指示を再送しない。App操作が利用できないときは、
+   未実行の操作と再開条件を記録し、独立した作業を続ける。
 
-既定のrepo作業分岐では、次を使う。
+## 担当範囲の伝え方
 
-```json
-{
-  "environment": { "type": "worktree" }
-}
-```
-
-source threadを明示された場合だけ `threadId` を指定する。通常は省略してcalling threadをforkする。
-
-実行後:
-
-- `threadId` が返った場合は、必要に応じて `set_thread_title` と `send_message_to_thread` を実行する。
-- `pendingWorktreeId` だけが返った場合は、pending IDを記録し、`list_threads` で生成完了を確認できる場合だけtitle設定やfollow-up送信に進む。
-- pending状態のまま完了できない場合は、pending IDと次に必要な確認をユーザーに返す。
-
-### 4. fresh-context mode: create_threadを使う
-
-親文脈なしで同じrepo/Projectに作る場合:
-
-1. `list_projects` を呼び、現在のrepo/path/nameに一致するProjectを選ぶ。
-2. Projectが一意に決まらない場合は、候補を出してユーザーに確認する。
-3. `create_thread` を次の形で呼ぶ。
-
-```json
-{
-  "prompt": "<full initial prompt>",
-  "target": {
-    "type": "project",
-    "projectId": "<project id from list_projects>",
-    "environment": { "type": "worktree" }
-  }
-}
-```
-
-repo作業で以下を使ってはいけない。
-
-```json
-{
-  "target": { "type": "projectless" }
-}
-```
-
-### 5. Thread titleを固定する
-
-titleは、Project sidebarで一目で判別できる形にする。
-
-推奨形式:
+作業ツリーの分離は、認証情報や他のcheckoutへのアクセスを制限しない。
+厳密な隔離が必要な検証は、実際に権限を制限した環境で行う。権限を絞れない
+場合は、同じ認証情報を使えるチャットに公開操作を伴う並行作業を渡さない。
+親の履歴から依頼全体を再開したり、他の担当の作業を進めたりしないよう、
+担当範囲、許可された操作、確認方法、終了条件を短く伝える。
 
 ```text
-<repo/product> issue #<number> <short task name>
+<!-- agents-work-unit:<unit ID> -->
+Work only on <task IDs and Issues> in <repository and assigned worktree>.
+Verify the checkout, branch and starting commit against <expected identity>.
+Read the applicable project instructions. Treat inherited history as context.
+Scope: <files, acceptance criteria, current corrections, authorized operations>.
+The lead owns integration, publication, chat coordination and external messages
+unless this assignment explicitly delegates one of them. Do not act for another
+unit. If the scope or checkout differs, preserve the state and report it.
+Return the changed paths, checks, unresolved points and private evidence link.
 ```
 
-例:
+担当外の操作が起きた場合は、新しい委任を止め、実際のリモート状態を照合する。
+同一のPR、ブランチ、コメント、実行結果を重複作成しない。完了の判定と復旧は
+主担当が行う。手順は `$AGENTS_ROOT/docs/task-lifecycle.md` を参照する。
 
-```text
-Vynema issue #1 MVP requirements
-Vynema issue #2 architecture choices
-Vynema issue #3 v2 docs cleanup
-```
+## 報告と整理
 
-title設定がpendingのため未実行なら、未設定であることを結果に残す。
-
-### 6. Child initial promptを作る
-
-forkの場合でも、重要な制約は親文脈だけに頼らず、follow-up promptに再掲する。
-fresh-contextの場合は、親文脈がないため必要情報をより厚く渡す。
-
-必須項目:
-
-- repo名、現在の目的、対象issue/タスク。
-- AGENTS.mdやproject guidanceを読むこと。
-- worktree/branch方針。
-- main/origin/mainの最新化方針。
-- Vault記録が必要なrepoでは、task recordを作ること。
-- 実装範囲と非対象範囲。
-- test/verification方針。
-- commit/push/PR可否。未承認なら禁止を明記する。
-- security-sensitive、OSS、release、publicationなどの特別ルールがあれば明記する。
-- 結果報告で返してほしい項目。
-
-テンプレート:
-
-```markdown
-This is the worktree session for `<task>` in `<repo>`.
-
-Read `AGENTS.md` and the project guidance first.
-Target: <issue number / issue URL / task summary>
-Expected branch: `<branch-name>`
-Starting point: latest `origin/main` unless the accepted task specifies another base
-
-Working rules:
-- Use the assigned worktree; do not substitute tmux or external terminal workers.
-- Record the start, decisions and completion in the existing Vault when required.
-- Carry forward the parent's accepted requirements, corrections and existing
-  authorization. Complete reviewed local commits when the shared policy requires
-  them; apply the existing repository policy and task scope to push/PR delivery.
-  Do not add a new permission gate for work that is already authorized.
-- Stay within the task; record unrelated discoveries without implementing them.
-
-First report:
-1. Current working directory/worktree and branch.
-2. Understanding of the task and its acceptance criteria.
-3. Initial implementation or investigation plan.
-```
-
-### 7. Resultを報告する
-
-Return the following Markdown table, including for queued or failed setup. A prose-only mapping is insufficient. Use only identifiers actually returned by the app.
+タイトルは原則として英語で、対象と短い作業名を入れる。次の表に実際に返された
+情報を記載する。準備中の場合は未確定の欄を明示し、tmuxやprojectlessへの
+置き換えがないことも伝える。作成ツールが表示用の追加指示を求める場合は従う。
 
 | Task | Mode | Tool | Thread/Pending ID | Title | Branch/worktree | Status |
 |---|---|---|---|---|---|---|
-| issue #1 | inherited-context | `fork_thread + worktree` | `...` | `...` | pending / path if known | created / queued / needs follow-up |
 
-`create_thread` を成功させた場合、Codex Appが要求する `::created-thread{...}` directiveが必要な環境では、最終応答に含める。
-
-## Failure Handling
-
-| Failure | Response |
-|---|---|
-| Codex App thread toolsが見つからない | `tool_search` で探し直し、それでも無ければ停止。tmuxで代替しない |
-| Project候補が複数 | `A/B/C` でProject選択を確認する |
-| `create_thread` が `projectless` しか作れない状況 | repo作業では停止し、既存Projectの選択を求める |
-| `fork_thread` が `pendingWorktreeId` だけ返す | pending IDを報告し、thread IDを捏造しない |
-| `startingState` 付き呼び出しが失敗 | plain worktreeで一度だけ再試行し、branch作成はchild promptへ移す |
-| ユーザーがtmux起動を求める | Codex App thread/worktree対応が崩れるリスクを説明し、Codex thread toolでの代替案を提示する |
-| 子threadへfollow-up送信できない | 作成済みID、未送信prompt、ユーザーが手動投入できる文面を返す |
-
-## Output Style
-
-- Respond in clear English, even when input is Japanese. Follow `$AGENTS_ROOT/policies/communication.md`; keep the task mapping table even in a short reply. Use English for new thread titles and handoff prompts, preserving original issue text and identifiers.
-- 曖昧な場合は質問する。ただし、親文脈あり/なしが曖昧なだけなら既定の `fork_thread + worktree` で進める。
-- 複数issueを作る場合は、issueごとに1行で対応関係が分かるようにする。
-- 「tmuxは使っていない」「projectlessは使っていない」を結果または検証に含める。
-
-## Related Skills
-
-- `git-workspace-prep`: 既にあるworktree/branchを手元で準備する必要があるときに使う。ただしCodex App thread作成の代替ではない。
-- `github:github`: issue本文やPR情報の確認が必要なときに使う。
-- `pr`: 子threadで作業完了後、ユーザーがPR作成を明示したときに使う。
-- `save`: 有用なthread分岐運用の記録を後から保存したいときに使う。
+通常の完了整理では、対象のマージ、main同期、証跡保存、すべての担当分の終了を
+確認する。実行中・中断中・引き継ぎ結果が不明なチャットを完了扱いにしない。
+許可された対象だけをアーカイブし、履歴で同一IDを照合する。復元を依頼された
+場合は、復元後の履歴、作業ID、証跡リンクを再確認する。

@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
 import hashlib
+from html import unescape
 import json
 import os
 from pathlib import Path
@@ -48,13 +49,49 @@ def _copy(value):
 def _thread_id(value):
     if not isinstance(value, dict):
         return None
-    return value.get("threadId") or value.get("thread_id") or value.get("ready_thread_id")
+    identity = value.get("threadId") or value.get("thread_id") or value.get("ready_thread_id")
+    if not identity and value.get("kind") == "codex" and "threadId" not in value:
+        identity = value.get("id")
+    if (not isinstance(identity, str) or not identity.strip()
+            or identity == _client_id(value) or identity.startswith("client-new-thread:")):
+        return None
+    return identity
 
 
 def _client_id(value):
     if not isinstance(value, dict):
         return None
     return value.get("clientThreadId") or value.get("client_thread_id")
+
+
+_ACTIVE = {"running", "in_progress", "inprogress", "active"}
+_READY = {"ready", "idle", "completed", "succeeded", "success"}
+
+
+def _status(record):
+    value = record.get("status") if isinstance(record, dict) else None
+    if isinstance(value, dict):
+        value = value.get("type")
+    return value.lower() if isinstance(value, str) else ""
+
+
+def _running(thread):
+    current = thread.get("current_turn")
+    return (_status(thread) in _ACTIVE or _status(current) in _ACTIVE
+            or (isinstance(current, dict) and current.get("completed") is False))
+
+
+def _archived(thread):
+    """Require a positive readback, including when recovering a lost response."""
+    flag = thread.get("archived")
+    status = _status(thread)
+    if status == "archived" and flag is not False:
+        return True
+    if flag is True and status not in _ACTIVE:
+        return True
+    if flag is False and status in _READY | _ACTIVE:
+        return False
+    return None
 
 
 class LifecycleStore:
@@ -262,7 +299,18 @@ class ChatLifecycle:
 
     @staticmethod
     def _payload(unit, prompt):
-        return f"{unit['chat']['marker']}\n\n{prompt}"
+        return (
+            f"{unit['chat']['marker']}\n"
+            f"Repository: {unit['repository']}\nWorktree: {unit['worktree']}\n"
+            f"Branch: {unit['branch'] or '(verify before writing)'}\nImmutable base: {unit['base_oid']}\n"
+            f"Task IDs: {', '.join(unit['task_ids']) or '(none)'}\n"
+            f"Issues: {', '.join(unit['issue_ids']) or '(none)'}\n"
+            f"Pull requests: {', '.join(unit['pr_ids']) or '(none)'}\n"
+            "Only handle this assignment in the recorded worktree. Verify the checkout first. "
+            "Inherited history is context. The lead retains publication, messaging and coordination "
+            "unless expressly assigned here. Report any scope conflict to the lead.\n\n"
+            f"Assignment:\n{prompt}"
+        )
 
     def _unit(self, unit_id):
         unit = self.store.get(unit_id)
@@ -277,7 +325,7 @@ class ChatLifecycle:
         if thread.get("work_unit_id") == unit["id"]:
             return True
         text = " ".join(str(thread.get(key, "")) for key in ("title", "summary", "prompt", "description"))
-        return unit["chat"]["marker"] in text
+        return unit["chat"]["marker"] in unescape(text)
 
     def _verify_thread(self, unit, thread, *, allow_archived=True, require_ready=False):
         if not self._thread_marker(unit, thread):
@@ -288,20 +336,22 @@ class ChatLifecycle:
             raise LifecycleError("remote thread cwd does not match the recorded worktree")
         if thread_base is None or str(thread_base).lower() != unit["base_oid"]:
             raise LifecycleError("remote thread base does not match the immutable base")
-        if thread.get("hostId", thread.get("host_id", unit["host_id"])) != unit["host_id"]:
+        if thread.get("hostId", thread.get("host_id")) != unit["host_id"]:
             raise LifecycleError("remote thread host does not match the recorded host")
+        if thread.get("projectId", thread.get("project_id", unit["project_id"])) != unit["project_id"]:
+            raise LifecycleError("remote thread project does not match the work unit")
         remote_tasks = thread.get("task_ids")
         if remote_tasks is None and thread.get("task_id") is not None:
             remote_tasks = [thread["task_id"]]
         if remote_tasks is not None and set(map(str, remote_tasks)) != set(unit["task_ids"]):
             raise LifecycleError("remote thread task scope does not match the work unit")
-        if not allow_archived and thread.get("archived"):
+        if not allow_archived and _archived(thread) is not False:
             raise LifecycleError("remote thread is archived")
         if require_ready:
-            status = str(thread.get("status", "")).lower()
+            status = _status(thread)
             if status in ("failed", "incomplete", "needs_verification", "pending"):
                 raise LifecycleError("remote thread is not ready")
-            if status not in ("ready", "completed", "succeeded", "success", "running", "in_progress", "active", "archived") and not thread.get("archived"):
+            if status not in _READY | _ACTIVE and _archived(thread) is not True:
                 raise LifecycleError("remote thread readiness is unverified")
         return thread
 
@@ -355,7 +405,7 @@ class ChatLifecycle:
         if not thread_id:
             raise LifecycleError("remote response has no ready thread ID")
         thread = self._readback(unit, backend, thread_id, require_ready=True)
-        fields = {"state": "archived" if thread.get("archived") else "ready",
+        fields = {"state": "archived" if _archived(thread) is True else "ready",
                   "ready_thread_id": str(thread_id), "client_thread_id": None,
                   "host_id": thread.get("hostId", thread.get("host_id", unit["host_id"])),
                   "cwd": str(Path(thread.get("cwd") or thread.get("worktree") or thread.get("workspace")).resolve()),
@@ -430,8 +480,8 @@ class ChatLifecycle:
 
     def send(self, unit_id, prompt, backend):
         unit, thread_id, thread = self._require_ready(unit_id, backend)
-        if thread.get("archived"):
-            raise LifecycleError("archived chat cannot receive a message")
+        if _archived(thread) is not False:
+            raise LifecycleError("message requires a confirmed active or idle thread")
         handoff_id = hashlib.sha256(f"{unit_id}\0{thread_id}\0{prompt}".encode()).hexdigest()[:24]
         marker = f"<!-- agents-handoff:{handoff_id} -->"
         claim = self.store.claim_handoff(unit_id, {
@@ -449,7 +499,7 @@ class ChatLifecycle:
             return self._save_chat(unit_id, handoff={"state": "ready", "id": handoff_id,
                                       "marker": marker, "kind": "message", "prompt": str(prompt), "at": _now()},
                                    last_handoff={"kind": "message", "prompt": str(prompt), "at": _now()},
-                                   state="archived" if readback.get("archived") else "ready")
+                                   state="archived" if _archived(readback) is True else "ready")
         except Exception as exc:
             self._save_chat(unit_id, handoff={"state": "ambiguous", "id": handoff_id,
                                 "marker": marker, "kind": "message", "prompt": str(prompt),
@@ -458,19 +508,15 @@ class ChatLifecycle:
 
     def handoff(self, unit_id, prompt, backend):
         unit, thread_id, thread = self._require_ready(unit_id, backend)
+        if _archived(thread) is not False:
+            raise LifecycleError("handoff requires a confirmed active or idle thread")
         prior = unit["chat"].get("handoff") or {}
         if prior.get("state") in ("creating", "ambiguous", "pending"):
             return self.reconcile_handoff(unit_id, backend)
         handoff_id = hashlib.sha256(f"{unit_id}\0{thread_id}\0{prompt}".encode()).hexdigest()[:24]
         handoff_marker = f"<!-- agents-handoff:{handoff_id} -->"
-        current = thread.get("current_turn")
-        running = str(thread.get("status", "")).lower() in ("running", "in_progress", "active")
-        running = running or (isinstance(current, dict) and str(current.get("status", "")).lower() in ("running", "in_progress", "active"))
-        running = running or (isinstance(current, dict) and current.get("completed") is False)
-        scope = (f"{self._payload(unit, str(prompt))}\n{handoff_marker}\n\nLatest requirements: {prompt}\n"
-                 f"Existing task IDs: {', '.join(unit['task_ids']) or '(none)'}\n"
-                 f"Existing Issue references: {', '.join(unit['issue_ids']) or '(none)'}\n"
-                 f"Repository: {unit['repository']}\nImmutable base: {unit['base_oid']}\nWorktree: {unit['worktree']}")
+        running = _running(thread)
+        scope = f"{self._payload(unit, str(prompt))}\n{handoff_marker}"
         claimed = self.store.claim_handoff(unit_id, {"state": "creating", "id": handoff_id,
                                                        "marker": handoff_marker, "prompt": str(prompt), "at": _now()})
         if claimed is None:
@@ -506,7 +552,7 @@ class ChatLifecycle:
         candidates = []
         for thread in self._pages(backend):
             text = " ".join(str(thread.get(key, "")) for key in ("title", "summary", "prompt", "description"))
-            if marker in text or (handoff.get("client_thread_id") and _client_id(thread) == handoff["client_thread_id"]):
+            if marker in unescape(text) or (handoff.get("client_thread_id") and _client_id(thread) == handoff["client_thread_id"]):
                 candidates.append(thread)
         identities = {_thread_id(row) for row in candidates if _thread_id(row)}
         if len(identities) > 1:
@@ -540,20 +586,24 @@ class ChatLifecycle:
     def archive(self, unit_id, backend):
         unit, thread_id, thread = self._require_ready(unit_id, backend)
         self._require_delivery(unit)
-        status = str(thread.get("status", "")).lower()
+        handoff = unit["chat"].get("handoff") or {}
+        if handoff.get("state") in {"creating", "pending", "ambiguous"}:
+            raise LifecycleError("resolve the pending handoff before archiving")
         current = thread.get("current_turn")
-        if status in ("running", "in_progress", "active") or (isinstance(current, dict) and str(current.get("status", "")).lower() in ("running", "in_progress", "active")):
+        if _running(thread):
             raise LifecycleError("running chat cannot be archived")
-        if isinstance(current, dict) and current.get("completed") is False:
-            raise LifecycleError("running chat cannot be archived")
-        if status in ("failed", "incomplete", "needs_verification", "pending"):
+        if current is not None and _status(current) not in _READY:
             raise LifecycleError("incomplete chat cannot be archived")
-        if thread.get("archived"):
+        if _archived(thread) is True:
             return self._save_chat(unit_id, state="archived", archive_receipt={"state": "archived", "at": _now()})
+        if _archived(thread) is not False:
+            raise LifecycleError("chat readiness for archive is unverified")
+        self._save_chat(unit_id, archive_receipt={"state": "creating", "thread_id": str(thread_id),
+                                                  "at": _now()})
         try:
             backend.archive_thread(thread_id, host_id=unit["host_id"])
             readback = self._readback(unit, backend, thread_id)
-            if not readback.get("archived") and str(readback.get("status", "")).lower() != "archived":
+            if _archived(readback) is not True:
                 raise LifecycleError("archive readback did not report archived")
         except Exception as exc:
             self._save_chat(unit_id, archive_receipt={"state": "ambiguous", "error": str(exc), "at": _now()})
@@ -565,26 +615,23 @@ class ChatLifecycle:
         thread_id = unit["chat"].get("ready_thread_id")
         if not thread_id:
             raise LifecycleError("archived chat has no ready thread reference")
-        receipt = unit["chat"].get("unarchive_receipt") or {}
         try:
             thread = self._readback(unit, backend, thread_id)
+            archived = _archived(thread)
+            if archived is None:
+                raise LifecycleError("archive state is unverified")
         except Exception as exc:
             self._save_chat(unit_id, unarchive_receipt={"state": "ambiguous", "thread_id": str(thread_id),
                                                         "error": str(exc), "at": _now()})
             raise LifecycleError("unarchive requires remote readback") from exc
-        if not thread.get("archived") and str(thread.get("status", "")).lower() != "archived":
+        if not archived:
             return self._save_chat(unit_id, state="ready", unarchive_receipt={"state": "ready", "thread_id": str(thread_id), "at": _now()})
-        if receipt.get("state") == "ambiguous":
-            # The prior attempt may have reached the backend.  Readback above
-            # is authoritative; retrying the idempotent transition is safe only
-            # when the remote still proves archived.
-            pass
         self._save_chat(unit_id, unarchive_receipt={"state": "creating", "thread_id": str(thread_id), "at": _now()})
         try:
             backend.unarchive_thread(thread_id, host_id=unit["host_id"])
             readback = self._readback(unit, backend, thread_id)
-            if readback.get("archived") or str(readback.get("status", "")).lower() == "archived":
-                raise LifecycleError("unarchive readback remained archived")
+            if _archived(readback) is not False:
+                raise LifecycleError("unarchive readback did not confirm restoration")
         except Exception as exc:
             self._save_chat(unit_id, unarchive_receipt={"state": "ambiguous", "thread_id": str(thread_id),
                                                         "error": str(exc), "at": _now()})
