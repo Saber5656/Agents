@@ -1,3 +1,4 @@
+import io
 import json
 import os
 from pathlib import Path
@@ -7,7 +8,8 @@ import tempfile
 import unittest
 from unittest import mock
 
-from harness.status import build_status
+from harness.status import build_status, emit_status
+from harness.lifecycle import LifecycleStore
 from harness.service import SCHEMA
 from harness.tasks import TaskStore
 
@@ -464,6 +466,77 @@ class StatusTests(unittest.TestCase):
                 self.assertEqual(task["lifecycle"], "verified")
                 self.assertEqual(task["next_action"], task["issueization_next_action"])
             self.assertIsNone(task["last_error"])
+
+    def task_with_registry(self):
+        proof = self.vault / "receipt.json"
+        proof.write_text(json.dumps({"publication_readback": {
+            "repository": "org/repo", "commit": "a" * 40, "main": "a" * 40}}))
+        with self.store() as store:
+            task = store.create_task(purpose="linked", repository="org/repo", work_unit="unit",
+                                     execution_status="verified", acceptance_evidence=["ok"],
+                                     completion_evidence=[str(proof)])
+            store.add_acceptance_evidence(task["id"], "ok", verified=True)
+        registry = LifecycleStore(self.vault / "lifecycle.json", vault_root=self.vault)
+        (self.root / "work").mkdir()
+        registry.register("unit", purpose="test", repository="org/repo", project_id="p",
+                          host_id="local", worktree=self.root / "work", base_oid="a" * 40,
+                          task_ids=[task["id"]])
+        return registry
+
+    def test_pending_chat_keeps_verified_product_separate_from_delivery(self):
+        registry = self.task_with_registry()
+        registry.claim_chat_create("unit", "private prompt")
+        first = build_status(db_path=self.db, lifecycle_path=registry.path)
+        self.assertEqual(first["tasks"][0]["chat_reconciliation"][0]["state"], "creating")
+        registry.update("unit", lambda u: u["chat"].update(
+            state="pending", client_thread_id="client-only", requested_prompt="private prompt"))
+        before = {f.name: f.read_bytes() for f in self.vault.iterdir() if f.is_file()}
+        view = build_status(db_path=self.db, lifecycle_path=registry.path)
+        self.assertFalse(view["complete"])
+        self.assertEqual(view["tasks"][0]["lifecycle"], "verified")
+        self.assertEqual(view["tasks"][0]["chat_reconciliation"], [
+            {"work_unit": "unit", "operation": "create", "state": "pending"}])
+        self.assertNotIn("client-only", emit_status(view, as_json=True))
+        self.assertNotIn("private prompt", emit_status(view, as_json=True))
+        self.assertIn("reconcile chat create", emit_status(view))
+        self.assertEqual(before, {f.name: f.read_bytes() for f in self.vault.iterdir() if f.is_file()})
+        registry.update("unit", lambda u: u["chat"].update(state="ready", ready_thread_id="ready"))
+        self.assertTrue(build_status(db_path=self.db, lifecycle_path=registry.path)["complete"])
+
+    def test_chat_actions_recover_on_the_same_task_and_cli(self):
+        from harness.runner import main
+        registry = self.task_with_registry()
+        registry.update("unit", lambda u: u["chat"].update(state="ready", ready_thread_id="ready"))
+        for key, operation in (("handoff", "handoff"), ("archive_receipt", "archive"),
+                               ("unarchive_receipt", "restore")):
+            with self.subTest(key=key):
+                registry.update("unit", lambda u: u["chat"].update({key: {"state": "ambiguous"}}))
+                with mock.patch("sys.stdout", new_callable=io.StringIO) as output:
+                    self.assertEqual(main(["status", "--db", str(self.db), "--lifecycle",
+                                           str(registry.path), "--json"]), 0)
+                view = json.loads(output.getvalue())
+                self.assertEqual(view["sources"]["lifecycle"]["state"], "available")
+                self.assertEqual(view["tasks"][0]["chat_reconciliation"][0]["operation"], operation)
+                self.assertFalse(view["complete"])
+                registry.update("unit", lambda u: u["chat"].update({key: None}))
+
+    def test_requested_lifecycle_source_is_read_only_and_uncertain_on_bad_data(self):
+        registry = self.task_with_registry()
+        path = self.vault / "other.json"
+        for content in (None, "{", '{"version":1,"work_units":{"unit":[]}}'):
+            with self.subTest(content=content):
+                if content is not None:
+                    path.write_text(content)
+                result = build_status(db_path=self.db, lifecycle_path=path)
+                self.assertTrue(result["uncertain"])
+                self.assertFalse(result["complete"])
+                self.assertEqual(path.exists(), content is not None)
+                self.assertFalse(path.with_suffix(".json.lock").exists())
+        registry.update("unit", lambda u: u.update(repository="another/repo"))
+        other = build_status(db_path=self.db, lifecycle_path=registry.path)
+        self.assertTrue(other["uncertain"])
+        self.assertFalse(other["tasks"][0]["chat_reconciliation"])
+        self.assertTrue(build_status(db_path=self.db)["complete"])
 
     def test_missing_and_corrupt_sources_are_uncertain_without_initialization(self):
         missing = self.root / "missing.sqlite3"

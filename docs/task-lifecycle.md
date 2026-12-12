@@ -34,6 +34,26 @@ worktree, branch, and linked task/Issue/PR references. Registry updates are
 private, atomic replacements under a process-lifetime `flock`; a corrupt
 registry is preserved and reported for reconciliation.
 
+## Read-only chat progress
+
+Pass the same registry file used by the relevant work units to the status
+command. For the example above, run
+
+```sh
+python3 -m harness status --lifecycle "$AGENTS_VAULT_ROOT/01-Projects/task-lifecycle.json" --json
+```
+
+The command reads the existing file without initializing a registry, taking a
+writer lock or contacting the App. It matches stored task IDs and checks the
+repository. `tasks[].chat_reconciliation` lists create, handoff, archive and
+restore operations in the stored states `creating`, `pending` or `ambiguous`
+for linked tasks.
+These records keep the overall report incomplete while preserving each
+task's independently verified execution and publication. A missing or invalid
+requested file makes the report uncertain. Without the option,
+`sources.lifecycle.state` is `not_configured` and the report covers only
+the task and service stores. A local record does not prove a remote action.
+
 ## App chat creation and handoff
 
 `ChatLifecycle.create()` adds a stable

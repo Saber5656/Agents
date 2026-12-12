@@ -499,7 +499,60 @@ def _merge_service_progress(tasks, service):
     return surfaced
 
 
-def build_status(*, db_path=None, service_db_path=None, agents_root=None):
+def _chat_progress(tasks, lifecycle_path):
+    """Project pending operations from an existing registry without opening a writer."""
+    by_id = {task["task_id"]: task for task in tasks}
+    for task in tasks:
+        task["chat_reconciliation"] = []
+    if lifecycle_path is None:
+        return {"state": "not_configured", "path": None}
+    path = Path(lifecycle_path)
+    source = {"state": "uncertain", "path": str(path)}
+    pending = []
+    try:
+        if path.is_symlink() or not path.is_file() or is_dataless(path):
+            return source
+        before = _file_identity(path)
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if before != _file_identity(path) or not isinstance(data, dict) or data.get("version") != 1:
+            return source
+        units = data.get("work_units")
+        if not isinstance(units, dict):
+            return source
+        for key, unit in units.items():
+            if not isinstance(unit, dict) or unit.get("id") != key:
+                return source
+            chat = unit.get("chat")
+            ids = unit.get("task_ids")
+            if (not isinstance(chat, dict) or not isinstance(ids, list)
+                    or not all(isinstance(item, str) for item in ids)):
+                return source
+            linked = [by_id[item] for item in ids if item in by_id]
+            if any(task["repository"] and task["repository"] != unit.get("repository")
+                   for task in linked):
+                return source
+            operations = (("create", chat), ("handoff", chat.get("handoff")),
+                          ("archive", chat.get("archive_receipt")),
+                          ("restore", chat.get("unarchive_receipt")))
+            for name, record in operations:
+                if record is None:
+                    continue
+                if not isinstance(record, dict):
+                    return source
+                state = record.get("state")
+                if state in ("creating", "pending", "ambiguous"):
+                    pending.extend((task, {"work_unit": key, "operation": name, "state": state})
+                                   for task in linked)
+                elif state not in ("not_created", "ready", "archived"):
+                    return source
+    except (OSError, ValueError):
+        return source
+    for task, operation in pending:
+        task["chat_reconciliation"].append(operation)
+    return {**source, "state": "available"}
+
+
+def build_status(*, db_path=None, service_db_path=None, agents_root=None, lifecycle_path=None):
     """Build a status snapshot using only read-only file and SQLite operations."""
     if db_path is None and agents_root:
         db_path = Path(agents_root) / ".local" / "tasks.sqlite3"
@@ -534,6 +587,9 @@ def build_status(*, db_path=None, service_db_path=None, agents_root=None):
         uncertainties.append("service store is unreadable")
 
     surfaced = _merge_service_progress(tasks, service)
+    lifecycle_source = _chat_progress(tasks, lifecycle_path)
+    if lifecycle_source["state"] == "uncertain":
+        uncertainties.append("requested chat lifecycle records could not be verified")
 
     next_actions = []
     counts = {}
@@ -541,6 +597,10 @@ def build_status(*, db_path=None, service_db_path=None, agents_root=None):
         counts[task["lifecycle"]] = counts.get(task["lifecycle"], 0) + 1
         if task["next_action"]:
             next_actions.append({"task_id": task["task_id"], "action": task["next_action"]})
+        for pending in task["chat_reconciliation"]:
+            next_actions.append({"task_id": task["task_id"],
+                                 "action": f"reconcile chat {pending['operation']} for "
+                                           f"{pending['work_unit']} ({pending['state']}) in the App"})
     for item in service["holds"]:
         if item["id"] not in surfaced:
             next_actions.append({"job_id": item["id"], "action": _next_action("held", {})})
@@ -549,15 +609,16 @@ def build_status(*, db_path=None, service_db_path=None, agents_root=None):
     for item in service["auth_required"]:
         if item["id"] not in surfaced:
             next_actions.append({"job_id": item["id"], "action": _auth_next_action(item)})
-    complete = bool(tasks) and not uncertainties and all(task["lifecycle"] in {
-        "complete", "verified", "published", "merged", "usable"
-    } for task in tasks) and all(
+    finished = {"complete", "verified", "published", "merged", "usable"}
+    complete = bool(tasks) and not uncertainties and all(
+        not task["chat_reconciliation"] and task["lifecycle"] in finished for task in tasks
+    ) and all(
         requirement["acceptance_state"] == "verified" for requirement in requirements
     )
     return {
         "read_only": True, "generated_at": _now().isoformat(), "complete": complete,
         "uncertain": bool(uncertainties), "uncertainties": uncertainties,
-        "sources": {"tasks": task_source, "service": service_source},
+        "sources": {"tasks": task_source, "service": service_source, "lifecycle": lifecycle_source},
         "tasks": tasks, "requirements": requirements, "counts": counts, "service": service,
         "diagnostics": {
             "drift": {
