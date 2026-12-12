@@ -13,6 +13,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
 import hashlib
+from html import unescape
 import json
 import os
 from pathlib import Path
@@ -324,7 +325,7 @@ class ChatLifecycle:
         if thread.get("work_unit_id") == unit["id"]:
             return True
         text = " ".join(str(thread.get(key, "")) for key in ("title", "summary", "prompt", "description"))
-        return unit["chat"]["marker"] in text
+        return unit["chat"]["marker"] in unescape(text)
 
     def _verify_thread(self, unit, thread, *, allow_archived=True, require_ready=False):
         if not self._thread_marker(unit, thread):
@@ -551,7 +552,7 @@ class ChatLifecycle:
         candidates = []
         for thread in self._pages(backend):
             text = " ".join(str(thread.get(key, "")) for key in ("title", "summary", "prompt", "description"))
-            if marker in text or (handoff.get("client_thread_id") and _client_id(thread) == handoff["client_thread_id"]):
+            if marker in unescape(text) or (handoff.get("client_thread_id") and _client_id(thread) == handoff["client_thread_id"]):
                 candidates.append(thread)
         identities = {_thread_id(row) for row in candidates if _thread_id(row)}
         if len(identities) > 1:
@@ -597,6 +598,8 @@ class ChatLifecycle:
             return self._save_chat(unit_id, state="archived", archive_receipt={"state": "archived", "at": _now()})
         if _archived(thread) is not False:
             raise LifecycleError("chat readiness for archive is unverified")
+        self._save_chat(unit_id, archive_receipt={"state": "creating", "thread_id": str(thread_id),
+                                                  "at": _now()})
         try:
             backend.archive_thread(thread_id, host_id=unit["host_id"])
             readback = self._readback(unit, backend, thread_id)

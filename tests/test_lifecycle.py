@@ -431,6 +431,35 @@ class LifecycleTests(unittest.TestCase):
         self.backend.create_thread = mock.Mock(return_value=row)
         self.assertEqual(self.chat.create("wu-1", "initial", self.backend)["state"], "archived")
 
+    def test_archive_intent_is_durable_before_backend_calls(self):
+        self.chat.create("wu-1", "initial", self.backend)
+        self.save_delivery()
+        original = self.backend.archive_thread
+        seen = []
+
+        def observe(thread_id, **kwargs):
+            seen.append(self.registry.get("wu-1")["chat"]["archive_receipt"])
+            original(thread_id, **kwargs)
+
+        self.backend.archive_thread = observe
+        self.chat.archive("wu-1", self.backend)
+        self.assertTrue(seen[0])
+        self.assertEqual(seen[0]["state"], "creating")
+        self.assertEqual(seen[0]["thread_id"], "thread-1")
+
+    def test_escaped_app_assignment_marker_still_requires_identity_readback(self):
+        from html import escape
+        self.backend.fail_create_once = True
+        self.chat.create("wu-1", "initial", self.backend)
+        self.backend.threads.append({
+            "threadId": "actual", "hostId": "host-1", "status": "idle", "archived": False,
+            "cwd": str(self.worktree), "base_oid": self.base,
+            "prompt": escape(self.unit["chat"]["marker"])})
+        self.assertEqual(self.chat.reconcile("wu-1", self.backend)["ready_thread_id"], "actual")
+        self.backend.threads[0]["hostId"] = "elsewhere"
+        with self.assertRaises(LifecycleError):
+            self.chat.reconcile("wu-1", self.backend)
+
     def test_lost_archive_response_reconciles_without_second_archive(self):
         self.chat.create("wu-1", "initial", self.backend)
         self.save_delivery()
