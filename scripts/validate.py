@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Run the repository's reproducible tests and scoped portfolio audit.
+"""Run the repository's tests, offline harness benchmark and scoped portfolio audit.
 
 This entrypoint intentionally requires the declared development dependency
 (`pytest`). A missing dependency or an incomplete portfolio snapshot is a
@@ -88,6 +88,30 @@ def report_error(writer: EvidenceWriter, message: str) -> None:
     writer.save_text("validation-error.txt", message + "\n")
 
 
+def run_benchmark(root: Path, writer: EvidenceWriter) -> int:
+    result = run([sys.executable, "-m", "harness", "benchmark", "--json"], root)
+    writer.save_text("harness-benchmark.json", result.stdout)
+    if result.stderr:
+        writer.save_text("harness-benchmark-stderr.txt", result.stderr)
+        print(result.stderr, file=sys.stderr, end="")
+    try:
+        report = json.loads(result.stdout)
+    except ValueError:
+        report = None
+    if (not isinstance(report, dict) or report.get("suite") != "runner-v1"
+            or report.get("cases") != 25 or report.get("repeats") != 3
+            or report.get("checks") != report["cases"] * report["repeats"]
+            or report.get("passed") != report["checks"]
+            or type(report.get("handoff_bytes_max")) is not int
+            or not 0 < report["handoff_bytes_max"] <= 4096
+            or report.get("failures") != {} or result.returncode != 0):
+        report_error(writer, f"harness benchmark failed or incomplete: {result.stdout}")
+        return result.returncode or 1
+    print(f"harness: {report['passed']}/{report['checks']} offline checks, "
+          f"max handoff {report.get('handoff_bytes_max')} bytes, median {report.get('median_ms')} ms")
+    return 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
@@ -126,9 +150,10 @@ def main() -> int:
         report_error(writer, "validation error: pytest discovered no tests")
         return 2
 
+    benchmark_code = run_benchmark(root, writer)
     if args.skip_portfolio:
         print("portfolio: skipped by explicit option")
-        return tests.returncode
+        return tests.returncode or benchmark_code
 
     revision_result = run(["git", "rev-parse", "HEAD"], root)
     revision = revision_result.stdout.strip()
@@ -181,7 +206,7 @@ def main() -> int:
         if result.returncode not in (0, 1):
             print(result.stderr, file=sys.stderr, end="")
             return result.returncode
-    return tests.returncode
+    return tests.returncode or benchmark_code
 
 
 if __name__ == "__main__":

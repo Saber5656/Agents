@@ -13,7 +13,16 @@ python scripts/validate.py
 entrypoint and checks that the checkout is exactly `$GITHUB_SHA` before running
 it. Official GitHub Actions are pinned to full commit SHAs.
 
-The command runs every test under `tests/` and `skills/`, then runs the portfolio scanner against the repository's nested `skills/*` scope at the current Git `HEAD`. It prints discovered, passed, failed, error, skipped, and xfailed counts, followed by skill, finding, blocker, compliance-status, and scope-digest counts. A missing `pytest`, missing scanner, missing evidence output, or incomplete audit is an error; no missing check is treated as a pass.
+The command runs the tests under `tests/` and `skills/`, the offline harness
+benchmark and the portfolio scanner for the nested `skills/*` scope at Git
+`HEAD`. It prints test counts, benchmark outcomes, and the scanner's skill,
+finding, blocker, compliance and scope counts. Missing or incomplete checks fail.
+
+The [harness benchmark](harness-quality.md) repeats 25 deterministic cases
+three times. All 75 checks must pass, even with `--skip-portfolio`.
+No subscription, provider process or login shell is required for the benchmark.
+Use `python3 -m harness benchmark --repeat 7` to compare local iterations.
+Live inference requires a separate explicit `--live` selection and is excluded from CI.
 
 For an application or data-bearing project, pair this repository validation
 with the optional [project delivery profile](delivery-profiles.md), when one is
@@ -31,7 +40,7 @@ Portfolio reports are written to a temporary directory and removed after the com
 python scripts/validate.py --evidence-dir /tmp/agents-validation
 ```
 
-The directory receives raw `pytest-output.txt`, scanner output, and
+The directory receives raw `pytest-output.txt`, `harness-benchmark.json`, scanner output, and
 `portfolio-audit.json`/`portfolio-audit.md`. Validation errors are recorded in
 `validation-error.txt`; test and scanner failures still retain their output.
 Existing files are never overwritten: a repeated name receives a numeric

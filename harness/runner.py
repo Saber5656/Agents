@@ -1563,6 +1563,11 @@ def main(argv=None):
     parser.add_argument('--environment',choices=('terminal','current'),default='terminal')
     commands=parser.add_subparsers(dest='command',required=True)
     delegation.add_parser(commands)
+    b = commands.add_parser('benchmark', help='Run deterministic offline runner benchmarks')
+    b.add_argument('--json', action='store_true')
+    b.add_argument('--repeat', type=int, default=3, choices=range(1, 51), metavar='1..50')
+    b.add_argument('--live', choices=('claude', 'codex'),
+                   help='After offline checks, spend one subscription call on three scored questions')
     u=commands.add_parser('usage', help='Read observed delegation usage without running a provider')
     u.add_argument('--json', action='store_true')
     u.add_argument('--since', help='Timezone-aware ISO 8601 start time')
@@ -1600,6 +1605,9 @@ def main(argv=None):
                        help='Explicit TaskStore SQLite path under $AGENTS_ROOT/.local')
     args=parser.parse_args(argv)
     try:
+        if args.command == 'benchmark':
+            from .benchmark import main as benchmark
+            return benchmark(args)
         current=dict(os.environ)
         if args.command == 'delegate' and args.plan:
             return delegation.main(args, current)
