@@ -95,18 +95,22 @@ records the selected `provider`, requested `model`/`requested_model`, and
 the `actual_model` and `usage` reported by the winning attempt (unreported
 values stay null). In-progress fallback state takes precedence over an older
 completed attempt; a quota response is never cached as a malformed verdict.
-The acceptance verdict schema, criterion binding, caching and
-publication-review boundaries described below are unchanged by which
-provider produced the turn.
+Each numbered outcome also records start, finish, elapsed time, prompt bytes
+and reported usage scope. The [usage report](../harness/README.md) counts
+each provider attempt once, including a quota-limited attempt before fallback.
+Historical outcomes without timestamps stay outside date-filtered reports.
+The acceptance verdict schema, criterion binding, caching and publication
+review boundaries are the same for both providers.
 
 `timeout` applies to
 one attempt; it is not a whole-task timeout. Failures remain retryable with
 durable exponential backoff and no fixed whole-task retry count. A successful
 provider result moves the job to `needs_verification`. It does not mark the
 task complete. The service then uses a separate reserved verification slot for an
-actual read-only Codex Luna/low review of the acceptance criteria, saved result
-and artifacts, workspace state, and public merge/main synchronization. Review
-findings are sent to the Astra/high read-only review coordinator. An adopted
+independent read-only review of acceptance criteria, saved artifacts, workspace
+state and publication evidence. Claude Sonnet/low runs first. Only a reported
+quota limit selects Codex Luna/low. The [read-only review coordinator](service-review.md)
+decides how to handle findings using its own configured model. An adopted
 finding is recorded as a repair instruction and returns the job to `retry`;
 rejected findings retain their rationale, and separated findings create only a
 local follow-up while the original verification continues. Call `verify` with

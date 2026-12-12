@@ -17,6 +17,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 from typing import Any, Mapping
 
 from .tasks import TaskStore
@@ -199,6 +200,8 @@ def _run_codex_review(spec: Mapping[str, Any], prompt: str, directory: Path) -> 
                         "argv": command, "cwd": str(workspace)}
     from .runner import execute
     _save_json(directory / "command.json", process_identity, env)
+    started_at = process_identity["started_at"]
+    started = time.perf_counter()
     outcome = execute(command, env, workspace, prompt, float(spec["job"].get("timeout", 300)),
                       stdout_path=directory / "stdout.jsonl", stderr_path=directory / "stderr.txt",
                       state_path=directory / "process.json", redaction_env=env)
@@ -207,6 +210,13 @@ def _run_codex_review(spec: Mapping[str, Any], prompt: str, directory: Path) -> 
               if not outcome.output_pending else {"status": "incomplete", "reason": "output collection still running"})
     result.setdefault("usage", None)
     result["artifact_dir"] = str(directory)
+    # Only this branch actually starts a provider. Cache hits and recovered
+    # decisions must not create a second usage record.
+    _save_json(directory / "usage.json", {"attempts": [{
+        "provider": "codex", "requested_model": MODEL, "actual_model": result.get("actual_model"),
+        "status": result["status"], "usage": result["usage"], "prompt_bytes": len(prompt.encode()),
+        "started_at": started_at, "elapsed_seconds": time.perf_counter() - started,
+    }]}, env)
     _save_json(directory / "provider-output.json", {"prompt": prompt, "output": outcome.stdout,
                "stderr": outcome.stderr, "usage": result.get("usage"), "process_identity": process_identity}, env)
     return result
@@ -214,11 +224,12 @@ def _run_codex_review(spec: Mapping[str, Any], prompt: str, directory: Path) -> 
 
 def _parse_provider_output(output: str, returncode: int, process_identity: Mapping[str, Any]) -> dict[str, Any]:
     result = classify("codex", output, "", returncode)
+    observed = {"usage": result.usage, "actual_model": result.actual_model,
+                "process_identity": dict(process_identity)}
     if result.status != "completed":
         return {"status": "incomplete", "reason": "Codex review did not complete successfully",
-                "usage": result.usage, "process_identity": dict(process_identity)}
-    return {"status": "completed", "text": result.text, "usage": result.usage,
-            "process_identity": dict(process_identity)}
+                **observed}
+    return {"status": "completed", "text": result.text, **observed}
 
 
 def _invoke_runner(runner: Any, request: dict[str, Any]) -> Any:

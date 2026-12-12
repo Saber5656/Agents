@@ -2330,6 +2330,8 @@ def default_verifier(spec):
             argv[insert_at:insert_at] = ["-c", 'web_search="disabled"']
         stem = f"{index}-{provider}"
         save(record / f"{stem}-command.json", {"argv": argv, "model": model, "effort": "low"}, env)
+        started_at = datetime.now(timezone.utc).isoformat()
+        started = time.perf_counter()
         result = execute(argv, env, spec["job"]["workspace"], prompt, remaining,
                          stdout_path=record / f"{stem}-stdout.jsonl",
                          stderr_path=record / f"{stem}-stderr.txt",
@@ -2341,7 +2343,10 @@ def default_verifier(spec):
              {"exit_code": result.code, "output_pending": result.output_pending,
               'provider_status': parsed.status, 'provider': provider,
               'requested_model': model, 'actual_model': parsed.actual_model,
-              'usage': parsed.usage}, env)
+              'usage': parsed.usage, 'usage_info': parsed.usage_info,
+              'prompt_bytes': len(prompt.encode()), 'started_at': started_at,
+              'finished_at': datetime.now(timezone.utc).isoformat(),
+              'elapsed_seconds': time.perf_counter() - started}, env)
         if result.output_pending:
             raise AuthError("verification agent did not complete; preserved records: " + str(record))
         used_provider, used_model = provider, model

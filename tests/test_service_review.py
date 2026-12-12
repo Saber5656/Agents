@@ -238,7 +238,7 @@ def test_default_codex_request_has_read_only_boundaries_and_persists_identity(ro
     def execute(command, env, cwd, prompt, timeout, **kwargs):
         commands.append((command, kwargs))
         events = (json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": response_for(findings)}})
-                  + "\n" + json.dumps({"type": "turn.completed", "usage": {"input": 4}}))
+                  + "\n" + json.dumps({"type": "turn.completed", "usage": {"input_tokens": 4}}))
         kwargs["state_path"].write_text(json.dumps({"pid": 4242, "status": "completed"}))
         kwargs["stdout_path"].write_text(events)
         kwargs["stderr_path"].write_text("provider diagnostic")
@@ -253,6 +253,18 @@ def test_default_codex_request_has_read_only_boundaries_and_persists_identity(ro
     assert result["process_identity"]["pid"] == 4242
     assert any("turn.completed" in p.read_text() for p in (vault / "service-review").rglob("stdout.jsonl"))
     assert any("provider diagnostic" in p.read_text() for p in (vault / "service-review").rglob("stderr.txt"))
+    # Cached decisions keep one actual provider observation.
+    decide_findings(spec(agents, vault, "task-root"), review(findings))
+    from harness.usage import build_usage_report
+    report = build_usage_report(vault)
+    assert report["attempts_selected"] == 1
+    group = report["usage_by_provider_model"][0]
+    assert group["requested_models"] == ["gpt-6-astra"]
+    assert group["actual_model"] is None
+    assert group["token_totals"] == {"input_tokens": 4}
+    assert group["prompt_bytes"] > 0
+    assert build_usage_report(vault, run_dir=vault / "01-Projects" / "agent-runs")["attempts_selected"] == 0
+
 
 
 def test_reject_is_a_decision_and_completed_result_is_reused(roots):

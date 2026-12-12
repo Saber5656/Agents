@@ -5,7 +5,7 @@ import math
 
 TOKEN_METRIC_KEYS = frozenset({
     'input_tokens', 'output_tokens', 'cache_creation_input_tokens',
-    'cache_read_input_tokens', 'cached_input_tokens', 'cached_tokens',
+    'cache_read_input_tokens', 'cache_write_input_tokens', 'cached_input_tokens', 'cached_tokens',
     'total_tokens', 'reasoning_output_tokens',
 })
 CLAUDE_INPUT_KEYS = frozenset({

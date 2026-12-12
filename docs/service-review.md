@@ -66,3 +66,10 @@ the original implementation is correct, merge code, create a PR, or claim that
 acceptance is complete. The primary agent must apply adopted findings,
 re-review the resulting evidence, and keep UI-only or deployment work pending
 when the supported surface is unavailable.
+
+The built-in coordinator writes one small `attempt-*/usage.json` per provider call.
+An unfiltered `python3 -m harness usage` includes these records, even when the
+decision could not be completed. Cached decisions, coordinator mirrors and
+custom runners do not create extra observations. Older coordinator runs
+without an attempt usage record are outside the totals. The requested model
+remains distinct from any model identity the provider actually returned.

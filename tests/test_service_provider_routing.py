@@ -169,6 +169,12 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertTrue(value["acceptance"])
         argv = run.call_args.args[0]
         self.assertEqual(argv[0], "claude")
+        outcome = json.loads(next(Path(job["run_dir"]).glob("verification-*/0-claude-outcome.json")).read_text())
+        self.assertTrue(outcome["started_at"])
+        self.assertGreaterEqual(outcome["finished_at"], outcome["started_at"])
+        self.assertGreaterEqual(outcome["elapsed_seconds"], 0)
+        self.assertEqual(outcome["prompt_bytes"], len(run.call_args.args[3].encode()))
+        self.assertEqual(outcome["usage_info"]["completeness"], "complete")
 
     def test_verifier_falls_back_to_codex_only_on_claude_quota(self):
         task = self.tasks.create_task(purpose="verify", acceptance_evidence=["A check"])
