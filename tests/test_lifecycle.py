@@ -379,6 +379,82 @@ class LifecycleTests(unittest.TestCase):
             with self.subTest(variant=variant), self.assertRaises(LifecycleError):
                 self.chat._verify_thread(self.unit, variant, require_ready=True)
 
+    def save_delivery(self):
+        context = self.vault / "context.json"
+        context.write_text("saved context")
+        self.registry.set_delivery("wu-1", merged=True, main_synced=True,
+                                   context_saved=True, context_path=context)
+
+    def test_archive_rejects_unfinished_native_turns_and_unknown_status(self):
+        self.chat.create("wu-1", "initial", self.backend)
+        self.save_delivery()
+        row = self.backend.threads[0]
+        for status, turn in (({"type": "active"}, None), ("idle", {"status": "inProgress"}),
+                             ("idle", {"status": "interrupted"}), ("notLoaded", None),
+                             ("idle", {"status": "failed"})):
+            with self.subTest(status=status, turn=turn):
+                row.update(status=status, current_turn=turn, archived=False)
+                with self.assertRaises(LifecycleError):
+                    self.chat.archive("wu-1", self.backend)
+        self.assertEqual(self.backend.archive_calls, 0)
+
+    def test_archive_cannot_overtake_an_unreconciled_handoff(self):
+        self.chat.create("wu-1", "initial", self.backend)
+        self.save_delivery()
+        self.backend.send_message = mock.Mock(side_effect=OSError("lost response"))
+        with self.assertRaises(LifecycleError):
+            self.chat.send("wu-1", "recheck", self.backend)
+        with self.assertRaises(LifecycleError):
+            self.chat.archive("wu-1", self.backend)
+        self.assertEqual(self.backend.archive_calls, 0)
+
+    def test_unarchive_requires_positive_readback_when_archive_status_is_missing(self):
+        self.chat.create("wu-1", "initial", self.backend)
+        self.save_delivery()
+        self.chat.archive("wu-1", self.backend)
+        row = self.backend.threads[0]
+        def uncertain(*args, **kwargs):
+            row.pop("archived")
+            row["status"] = {"type": "notLoaded"}
+        self.backend.unarchive_thread = uncertain
+        with self.assertRaises(LifecycleError):
+            self.chat.unarchive("wu-1", self.backend)
+        self.assertEqual(self.registry.get("wu-1")["chat"]["unarchive_receipt"]["state"], "ambiguous")
+        with self.assertRaises(LifecycleError):
+            self.chat.unarchive("wu-1", self.backend)
+
+    def test_archived_status_without_boolean_is_not_a_new_ready_thread(self):
+        row = self.backend.create_thread(prompt="initial", work_unit_id="wu-1", project_id="project-1",
+                                         host_id="host-1", worktree=str(self.worktree), base_oid=self.base)
+        self.backend.threads[0].pop("archived")
+        self.backend.threads[0]["status"] = {"type": "archived"}
+        self.backend.create_thread = mock.Mock(return_value=row)
+        self.assertEqual(self.chat.create("wu-1", "initial", self.backend)["state"], "archived")
+
+    def test_lost_archive_response_reconciles_without_second_archive(self):
+        self.chat.create("wu-1", "initial", self.backend)
+        self.save_delivery()
+        archive = self.backend.archive_thread
+
+        def lose_response(*args, **kwargs):
+            archive(*args, **kwargs)
+            raise OSError("lost response")
+
+        self.backend.archive_thread = lose_response
+        with self.assertRaises(LifecycleError):
+            self.chat.archive("wu-1", self.backend)
+        self.assertEqual(self.registry.get("wu-1")["chat"]["archive_receipt"]["state"], "ambiguous")
+        self.assertEqual(self.chat.archive("wu-1", self.backend)["state"], "archived")
+        self.assertEqual(self.backend.archive_calls, 1)
+
+    def test_archived_thread_rejects_handoff_without_sending(self):
+        self.chat.create("wu-1", "initial", self.backend)
+        self.save_delivery()
+        self.chat.archive("wu-1", self.backend)
+        with self.assertRaises(LifecycleError):
+            self.chat.handoff("wu-1", "new scope", self.backend)
+        self.assertFalse(self.backend.send_calls)
+
     def test_archive_requires_delivery_context_and_remote_identity_then_unarchive_restores(self):
         self.chat.create("wu-1", "initial", self.backend)
         with self.assertRaises(LifecycleError):
