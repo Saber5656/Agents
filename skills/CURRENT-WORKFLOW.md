@@ -24,6 +24,16 @@ The agent directly receiving the user request coordinates scope, adoption of fin
 Luna/low automatically on actual provider quota exhaustion; authentication,
 permission, network and timeout failures are distinct. Direct Codex selection
 needs a task-specific reason. Tiny inseparable work may stay with the lead.
+Use `python3 -m harness delegate` in `AGENTS_ROOT` for focused work, with
+`--kind`, `--workspace`, `--prompt-file` and `--accept`. Group only related
+read-only research with `--batch`. Use `--kind review` separately and bind
+untracked evidence with `--evidence-file`. When Claude is signed out, a lead
+with a confirmed ChatGPT subscription can explicitly select Codex with
+`--provider codex --reason` and record why. Never treat login failure as quota.
+Check the actual deliverable against the same representative cases before
+and after changes. Record output quality, regressions and observed usage.
+For this repository, `python3 -m harness benchmark` is the offline check
+between iterations. The validator runs it again. See `docs/harness-quality.md`.
 Use the Hermes bridge for X search through the existing Grok OAuth route;
 record the actual provider and never claim a substitute has X-only access.
 

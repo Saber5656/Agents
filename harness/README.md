@@ -69,13 +69,29 @@ Claude Sonnet/low が既定で、実際の利用上限時だけ同じ成果を C
 入口が用意されているだけでは分散されないため、主担当も通常の作業計画に
 Claudeへの依頼を含め、実装とは別の実行でレビューする。
 
+独立した依頼には `AGENTS_ROOT` で `delegate` を使う。目的と範囲を短く書き、
+合格条件を `--accept` に渡す。`--plan` は送信せず経路とバイト数を表示する。
+
+```sh
+python3 -m harness delegate --kind research --workspace "$AGENTS_ROOT" \
+  --prompt-file "$AGENTS_VAULT_ROOT/request.md" --accept '根拠と該当箇所を示す' --plan
+python3 -m harness benchmark --repeat 7
+```
+
+`research` と `review` は読み取り専用で、`implement` と `write` は編集用。
+同じ資料の調査は `--batch` で 2〜8 問を一度に渡せる。レビュー対象が未追跡なら
+`--evidence-file` で明示する。主担当が返答の根拠を実際の成果と照合する。
+通常の検証ではオフラインのベンチマークも実行する。実モデルを使う測定は
+`benchmark --live claude` または `benchmark --live codex` で明示したときだけ
+契約枠を使う。詳しくは [使い分けと測定手順](../docs/harness-quality.md) を参照。
+
 X検索には `$SKILLS_ROOT/hermes-agent-bridge/scripts/hermes_bridge.py x-search`
 を使う。これはHermesのnative X toolを保存済みGrok OAuthで直接呼ぶ入口で、
 Codexの追加推論を使わない。結果・投稿URL・認証元・失敗区分を記録する。
 X検索が上限なら取得制限を保ったまま主担当がCodexで残作業を継続する。
 検索CLI単体がCodexを起動したり、CodexにX専用アクセスを付与したりはしない。
 
-依頼と対象ファイル、期待結果を `--prompt-file` に渡す。コマンドは `AGENTS_ROOT` で実行する。
+従来の `run` / `review` で role を指定する場合などは、依頼と対象ファイル、期待結果を `--prompt-file` に渡す。コマンドは `AGENTS_ROOT` で実行する。
 
 ```sh
 python3 -m harness run --workspace "$AGENTS_ROOT" \
