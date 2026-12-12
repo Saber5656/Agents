@@ -40,7 +40,13 @@ registry is preserved and reported for reconciliation.
 `<!-- agents-work-unit:ID -->` marker and saves a `creating` receipt before
 calling the injected backend. A returned `threadId` is accepted only after a
 readback proves the marker, host, exact worktree/cwd, immutable base, and task
-scope. A `clientThreadId` is stored as `pending` and is never passed to a
+scope. The adapter supplies Git evidence for the immutable base and joins the
+actual App metadata to the recorded assignment. A native Codex list row can
+use `kind=codex` and `id`. Readback still has to match the work unit. Pass
+the App status string or its `type` object and the latest turn as
+`current_turn`. Obtain an explicit `archived` boolean from history for
+send, archive and restore operations. Metadata alone may lack that flag.
+A `clientThreadId` is stored as `pending` and is never passed to a
 ready-thread API.
 
 If the create response is lost or malformed, the record becomes `ambiguous`.
@@ -51,14 +57,25 @@ side effect happened but its response did not arrive. The adapter must expose
 the supported App operation and must not be replaced by an inferred CLI
 equivalent.
 
-`handoff()` reads the current ready thread. If its current turn is still
+For independent user-requested App work, prefer a fresh chat in the same
+project with only the assigned scope. Fork when continuity is requested.
+The assignment describes the checkout, branch, links and publication owner.
+A prompt and Git worktree provide no OS-level permission boundary. A fork
+can carry the broader parent request. Keep unrelated work and access to
+publication tools out of the worker environment when isolation matters.
+
+`handoff()` is an operation on an existing unit through an injected adapter.
+It reads the current ready thread. If its current turn is still
 running, it forks with the latest requirements and the existing task, Issue,
 repository, base, and worktree scope. Otherwise it sends the update to the
 ready thread. New ready IDs are read back before replacing the stored ID;
 client-only or uncertain handoffs remain pending/ambiguous for reconciliation.
 An existing ready thread ID remains usable while its current turn is running;
 running describes the current turn, while the ID identifies the ready App
-thread. Archive still rejects a running current turn.
+thread. The adapter must implement any required delivery of the follow-up
+to a fork after readiness. The App fork call by itself does not transmit it.
+Record and reconcile the operation before sending a second message.
+Honor the user's scope for App creation and messaging.
 
 ## Archive and restore
 
@@ -66,6 +83,8 @@ Before archive, call `set_delivery()` with verified merge, main synchronization,
 and context-save results. The context path must exist inside the configured
 Vault. The archive operation reads the actual ready thread, rejects a running
 turn or a different task scope, archives it, and reads it back as archived.
+Interrupted turns, unresolved handoffs and unknown readiness also prevent
+completion cleanup. An absent archive flag cannot prove restoration.
 An uncertain archive is recorded and can be retried through readback without
 blindly repeating a different operation. `unarchive()` restores the same ready
 thread reference and verifies the remote state. Its in-flight receipt is
