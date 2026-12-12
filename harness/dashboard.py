@@ -15,6 +15,7 @@ import stat
 import threading
 from urllib.parse import unquote, urlsplit
 
+from .local_files import is_dataless
 from .status import build_status
 
 FINISHED = {'complete', 'verified', 'published', 'merged', 'usable'}
@@ -105,6 +106,9 @@ class Dashboard:
             return item
         item['label'] = _label(path.name, eid, {})
         try:
+            if is_dataless(path):
+                item['availability'] = 'unavailable'
+                return item
             item['availability'] = 'available' if path.is_file() else 'missing'
             if item['availability'] == 'available':
                 registry[eid] = path
@@ -197,7 +201,7 @@ class Dashboard:
             if original is None:
                 return None
             path = self._safe_vault(str(original))
-            if path is None:
+            if path is None or is_dataless(path):
                 return None
             try:
                 # Refuse special files and replaced final symlinks; read a bounded amount.

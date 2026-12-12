@@ -153,6 +153,18 @@ class DashboardTests(unittest.TestCase):
             self.assertEqual(item['availability'], 'unsupported')
             self.assertIsNone(self.app.evidence(item['id']))
 
+    def test_cloud_only_evidence_is_unavailable_even_if_evicted_after_refresh(self):
+        (self.vault / 'note.md').write_text('local')
+        report = self.report([self.task(evidence_links=['vault://note.md'])])
+        item = self.refresh(report)['tasks'][0]['evidence'][0]
+        self.assertEqual(item['availability'], 'available')
+        with patch('harness.dashboard.is_dataless', return_value=True), \
+                patch('harness.dashboard.os.open', side_effect=AssertionError('download')):
+            self.assertIsNone(self.app.evidence(item['id']))
+            remote = self.refresh(report)['tasks'][0]['evidence'][0]
+            self.assertEqual(remote['availability'], 'unavailable')
+            self.assertIsNone(self.app.evidence(remote['id']))
+
     def test_evidence_is_revalidated_before_reading_and_binary_is_not_returned(self):
         path = self.vault/'safe.md'
         path.write_text('safe')

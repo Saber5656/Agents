@@ -191,6 +191,59 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(task_view["stages"]["publication"], "main_synced")
         self.assertEqual(task_view["publication_evidence"]["receipt"], str(receipt))
 
+    def test_cloud_only_snapshot_is_uncertain_without_download(self):
+        with self.store() as store:
+            store.create_task(purpose="offline task")
+        for offline in (self.db, Path(str(self.db) + "-wal")):
+            with self.subTest(file=offline.name):
+                if offline != self.db:
+                    offline.touch()
+                with mock.patch("harness.status.is_dataless",
+                                side_effect=lambda path: path == offline), \
+                        mock.patch.object(Path, "read_bytes", side_effect=AssertionError("download")):
+                    result = build_status(db_path=self.db, service_db_path=None)
+                self.assertEqual(result["sources"]["tasks"]["state"], "uncertain")
+                self.assertTrue(result["uncertain"])
+                self.assertFalse(result["complete"])
+
+    def test_cloud_only_receipt_is_skipped_without_losing_other_evidence(self):
+        remote = self.vault / "remote.json"
+        remote.write_text("{}")
+        local = self.vault / "local.json"
+        local.write_text(json.dumps({"repository": "org/repo", "stage": "pushed",
+                                     "status": "published", "published_sha": "b" * 40}))
+        with self.store() as store:
+            store.create_task(purpose="local", repository="org/repo",
+                              completion_evidence=[str(remote), str(local)])
+            store.create_task(purpose="remote", repository="org/repo",
+                              completion_evidence=[str(remote)])
+        reads = []
+        original = Path.read_text
+
+        def read_once(path, *args, **kwargs):
+            self.assertNotEqual(path, remote)
+            reads.append(path)
+            return original(path, *args, **kwargs)
+
+        with mock.patch("harness.status.is_dataless", side_effect=lambda p: p == remote), \
+                mock.patch.object(Path, "read_text", read_once):
+            views = build_status(db_path=self.db, service_db_path=None)["tasks"]
+        by_name = {v["purpose"]: v["publication_evidence"] for v in views}
+        self.assertEqual(by_name["local"]["state"], "published")
+        self.assertEqual(by_name["remote"]["state"], "unknown")
+        self.assertIn("locally", by_name["remote"]["reason"])
+        self.assertEqual(reads.count(local), 1)
+
+    def test_non_path_evidence_does_not_hide_a_readable_receipt(self):
+        local = self.vault / "publication.json"
+        local.write_text(json.dumps({"publication_readback": {"repository": "org/repo",
+                                                               "commit": "b" * 40, "merged": True}}))
+        with self.store() as store:
+            store.create_task(purpose="mixed", repository="org/repo",
+                              completion_evidence=["detailed result " * 45, str(local)])
+        view = build_status(db_path=self.db, service_db_path=None)["tasks"][0]
+        self.assertEqual(view["stages"]["publication"], "merged")
+
     def test_publication_receipt_states_distinguish_merged_and_pushed(self):
         merged_receipt = self.root / "vault" / "merged-receipt.json"
         commit = "b" * 40

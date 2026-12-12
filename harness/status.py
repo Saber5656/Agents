@@ -9,6 +9,8 @@ import sqlite3
 import tempfile
 from urllib.parse import quote
 
+from .local_files import is_dataless
+
 
 def _now():
     return datetime.now(timezone.utc)
@@ -58,6 +60,10 @@ def _read_only(path):
     try:
         source_files = [path, Path(str(path) + "-wal")]
         before = [_file_identity(source) for source in source_files]
+        if any(is_dataless(source) for source, identity in zip(source_files, before)
+               if identity is not None):
+            return None, {"state": "uncertain", "path": str(path),
+                          "reason": "database or WAL is not available locally"}
         content = [source.read_bytes() if identity is not None else None
                    for source, identity in zip(source_files, before)]
         if before != [_file_identity(source) for source in source_files]:
@@ -145,25 +151,27 @@ def _issueization(task, now):
 def _publication_evidence(task, completion):
     """Classify publication only from a readable, explicit receipt."""
     repository = task.get("repository")
-    candidates = []
+    receipts = []
+    skipped_cloud = False
     for value in completion:
         if not isinstance(value, str):
             continue
         path = Path(value)
-        if not path.is_file():
-            continue
         try:
+            if not path.is_file():
+                continue
+            if is_dataless(path):
+                skipped_cloud = True
+                continue
             receipt = json.loads(path.read_text())
         except (OSError, UnicodeError, TypeError, ValueError):
             continue
         if not isinstance(receipt, dict):
             continue
+        receipts.append((path, receipt))
         readback = receipt.get("publication_readback")
         if not isinstance(readback, dict):
             continue
-        candidates.append((path, readback))
-
-    for path, readback in candidates:
         commit = readback.get("commit")
         if (not repository
                 or (readback.get("repository") is not None
@@ -193,18 +201,8 @@ def _publication_evidence(task, completion):
     # The scoped publisher records its own durable receipt rather than the
     # service acceptance wrapper.  Bind it to the task's repository and only
     # accept stages that contain a full commit identity.
-    for value in completion:
-        if not isinstance(value, str):
-            continue
-        path = Path(value)
-        if not path.is_file():
-            continue
-        try:
-            receipt = json.loads(path.read_text())
-        except (OSError, UnicodeError, TypeError, ValueError):
-            continue
-        if (not isinstance(receipt, dict) or not repository
-                or receipt.get("repository") != repository):
+    for path, receipt in receipts:
+        if not repository or receipt.get("repository") != repository:
             continue
         published = receipt.get("published_sha")
         main_sha = receipt.get("main_sha")
@@ -224,7 +222,8 @@ def _publication_evidence(task, completion):
         "state": "unknown",
         "receipt": None,
         "publication_readback": None,
-        "reason": "no valid publication receipt readback was found",
+        "reason": ("some evidence is not available locally" if skipped_cloud
+                   else "no valid publication receipt readback was found"),
     }
 
 
