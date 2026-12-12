@@ -6,7 +6,7 @@ This policy applies to `Saber5656/Agents`. It records the user direction of
 - Split changes into the smallest independently reversible units of intent.
 - Review every unit before committing. Reproduce and repair adopted findings,
   run affected checks, and record every finding disposition and evidence in Vault.
-- The coordinating agent integrates reviewed worker commits into clean `main`
+- The coordinating agent integrates reviewed changes into clean `main`
   and pushes directly to the verified existing origin without force. Preserve
   concurrent work; reconcile remote advancement before pushing. Read back the
   exact remote commit and check applicable CI after publication.
@@ -18,7 +18,10 @@ This policy applies to `Saber5656/Agents`. It records the user direction of
 - This is repository-specific authorization. It does not authorize default-branch
   writes elsewhere, bypass protection, alter credentials or rewrite public history.
 
-Workers keep isolated worktrees and return reviewed commits with tests and
-finding dispositions. A worker does not compete with the coordinator to push
-`main`. Existing PR and commit evidence stays linked to each Issue even when
-later repairs are delivered directly.
+The coordinator owns publication, PR state, branch cleanup and GitHub messages.
+A bounded `harness delegate` assignment returns evidence and any uncommitted
+changes for the lead to review and commit. An App worker stays in its assigned
+worktree and follows its assigned scope. A worker assigned a local commit
+returns the reviewed commit and checks. Neither route gives a worker authority
+to push `main` or act on another unit. Keep original PR and commit evidence
+linked to each Issue when delivering a later repair directly.
