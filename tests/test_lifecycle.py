@@ -328,6 +328,57 @@ class LifecycleTests(unittest.TestCase):
         self.assertEqual(self.chat.send("wu-1", "follow-up", self.backend)["state"], "ready")
         self.assertEqual(calls, [1])
 
+    def test_native_idle_and_active_readbacks_keep_the_assignment_scoped(self):
+        created = self.backend.create_thread
+        def native(**payload):
+            row = created(**payload)
+            self.backend.threads[0]["status"] = {"type": "idle"}
+            return row
+        self.backend.create_thread = native
+        self.assertEqual(self.chat.create("wu-1", "draft only", self.backend)["state"], "ready")
+        initial = self.backend.threads[0]["prompt"]
+        self.assertIn(str(self.worktree), initial)
+        self.assertIn("feat/task", initial)
+        self.assertIn("task-1", initial)
+        self.assertIn("org/repo#14", initial)
+        self.assertIn("draft only", initial)
+        self.assertIn("publication", initial.lower())
+        self.backend.threads[0]["status"] = {"type": "active", "activeFlags": []}
+        result = self.chat.handoff("wu-1", "No push. Check this file.", self.backend)
+        self.assertEqual(result["ready_thread_id"], "fork-1")
+        self.assertFalse(self.backend.send_calls)
+        prompt = self.backend.fork_calls[0][1]
+        self.assertIn("feat/task", prompt)
+        self.assertEqual(prompt.count("No push. Check this file."), 1)
+
+    def test_pending_native_list_id_resolves_only_after_matching_readback(self):
+        pending = {"clientThreadId": "client-new-thread:one", "threadId": None}
+        self.backend.create_thread = mock.Mock(return_value=pending)
+        self.assertEqual(self.chat.create("wu-1", "initial", self.backend)["state"], "pending")
+        row = {"id": "real-chat", "kind": "codex", "status": "idle",
+               "cwd": str(self.worktree), "base_oid": self.base, "hostId": "host-1",
+               "task_ids": ["task-1", "task-2"], "prompt": self.unit["chat"]["marker"]}
+        self.backend.threads.append(row)
+        self.backend.read_thread = mock.Mock(return_value=dict(row))
+        result = self.chat.reconcile("wu-1", self.backend)
+        self.assertEqual(result["ready_thread_id"], "real-chat")
+        self.backend.read_thread.assert_called_once_with("real-chat", host_id="host-1")
+
+    def test_rejects_client_id_masquerading_as_ready(self):
+        client = "client-new-thread:example"
+        self.backend.create_thread = mock.Mock(return_value={"threadId": client, "clientThreadId": client})
+        self.backend.read_thread = mock.Mock()
+        result = self.chat.create("wu-1", "initial", self.backend)
+        self.assertEqual(result["state"], "pending")
+        self.backend.read_thread.assert_not_called()
+
+    def test_ready_readback_must_prove_host_and_respect_project(self):
+        row = self.backend.create_thread(prompt="x", work_unit_id="wu-1", project_id="project-1",
+                                         host_id="host-1", worktree=str(self.worktree), base_oid=self.base)
+        for variant in ({k: v for k, v in row.items() if k != "hostId"}, dict(row, projectId="wrong")):
+            with self.subTest(variant=variant), self.assertRaises(LifecycleError):
+                self.chat._verify_thread(self.unit, variant, require_ready=True)
+
     def test_archive_requires_delivery_context_and_remote_identity_then_unarchive_restores(self):
         self.chat.create("wu-1", "initial", self.backend)
         with self.assertRaises(LifecycleError):

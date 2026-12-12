@@ -48,13 +48,36 @@ def _copy(value):
 def _thread_id(value):
     if not isinstance(value, dict):
         return None
-    return value.get("threadId") or value.get("thread_id") or value.get("ready_thread_id")
+    identity = value.get("threadId") or value.get("thread_id") or value.get("ready_thread_id")
+    if not identity and value.get("kind") == "codex" and "threadId" not in value:
+        identity = value.get("id")
+    if (not isinstance(identity, str) or not identity.strip()
+            or identity == _client_id(value) or identity.startswith("client-new-thread:")):
+        return None
+    return identity
 
 
 def _client_id(value):
     if not isinstance(value, dict):
         return None
     return value.get("clientThreadId") or value.get("client_thread_id")
+
+
+_ACTIVE = {"running", "in_progress", "inprogress", "active"}
+_READY = {"ready", "idle", "completed", "succeeded", "success"}
+
+
+def _status(record):
+    value = record.get("status") if isinstance(record, dict) else None
+    if isinstance(value, dict):
+        value = value.get("type")
+    return value.lower() if isinstance(value, str) else ""
+
+
+def _running(thread):
+    current = thread.get("current_turn")
+    return (_status(thread) in _ACTIVE or _status(current) in _ACTIVE
+            or (isinstance(current, dict) and current.get("completed") is False))
 
 
 class LifecycleStore:
@@ -262,7 +285,18 @@ class ChatLifecycle:
 
     @staticmethod
     def _payload(unit, prompt):
-        return f"{unit['chat']['marker']}\n\n{prompt}"
+        return (
+            f"{unit['chat']['marker']}\n"
+            f"Repository: {unit['repository']}\nWorktree: {unit['worktree']}\n"
+            f"Branch: {unit['branch'] or '(verify before writing)'}\nImmutable base: {unit['base_oid']}\n"
+            f"Task IDs: {', '.join(unit['task_ids']) or '(none)'}\n"
+            f"Issues: {', '.join(unit['issue_ids']) or '(none)'}\n"
+            f"Pull requests: {', '.join(unit['pr_ids']) or '(none)'}\n"
+            "Only handle this assignment in the recorded worktree. Verify the checkout first. "
+            "Inherited history is context. The lead retains publication, messaging and coordination "
+            "unless expressly assigned here. Report any scope conflict to the lead.\n\n"
+            f"Assignment:\n{prompt}"
+        )
 
     def _unit(self, unit_id):
         unit = self.store.get(unit_id)
@@ -288,8 +322,10 @@ class ChatLifecycle:
             raise LifecycleError("remote thread cwd does not match the recorded worktree")
         if thread_base is None or str(thread_base).lower() != unit["base_oid"]:
             raise LifecycleError("remote thread base does not match the immutable base")
-        if thread.get("hostId", thread.get("host_id", unit["host_id"])) != unit["host_id"]:
+        if thread.get("hostId", thread.get("host_id")) != unit["host_id"]:
             raise LifecycleError("remote thread host does not match the recorded host")
+        if thread.get("projectId", thread.get("project_id", unit["project_id"])) != unit["project_id"]:
+            raise LifecycleError("remote thread project does not match the work unit")
         remote_tasks = thread.get("task_ids")
         if remote_tasks is None and thread.get("task_id") is not None:
             remote_tasks = [thread["task_id"]]
@@ -298,10 +334,10 @@ class ChatLifecycle:
         if not allow_archived and thread.get("archived"):
             raise LifecycleError("remote thread is archived")
         if require_ready:
-            status = str(thread.get("status", "")).lower()
+            status = _status(thread)
             if status in ("failed", "incomplete", "needs_verification", "pending"):
                 raise LifecycleError("remote thread is not ready")
-            if status not in ("ready", "completed", "succeeded", "success", "running", "in_progress", "active", "archived") and not thread.get("archived"):
+            if status not in _READY | _ACTIVE | {"archived"} and not thread.get("archived"):
                 raise LifecycleError("remote thread readiness is unverified")
         return thread
 
@@ -463,14 +499,8 @@ class ChatLifecycle:
             return self.reconcile_handoff(unit_id, backend)
         handoff_id = hashlib.sha256(f"{unit_id}\0{thread_id}\0{prompt}".encode()).hexdigest()[:24]
         handoff_marker = f"<!-- agents-handoff:{handoff_id} -->"
-        current = thread.get("current_turn")
-        running = str(thread.get("status", "")).lower() in ("running", "in_progress", "active")
-        running = running or (isinstance(current, dict) and str(current.get("status", "")).lower() in ("running", "in_progress", "active"))
-        running = running or (isinstance(current, dict) and current.get("completed") is False)
-        scope = (f"{self._payload(unit, str(prompt))}\n{handoff_marker}\n\nLatest requirements: {prompt}\n"
-                 f"Existing task IDs: {', '.join(unit['task_ids']) or '(none)'}\n"
-                 f"Existing Issue references: {', '.join(unit['issue_ids']) or '(none)'}\n"
-                 f"Repository: {unit['repository']}\nImmutable base: {unit['base_oid']}\nWorktree: {unit['worktree']}")
+        running = _running(thread)
+        scope = f"{self._payload(unit, str(prompt))}\n{handoff_marker}"
         claimed = self.store.claim_handoff(unit_id, {"state": "creating", "id": handoff_id,
                                                        "marker": handoff_marker, "prompt": str(prompt), "at": _now()})
         if claimed is None:
