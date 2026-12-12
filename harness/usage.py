@@ -11,8 +11,8 @@ import json
 import math
 from pathlib import Path
 import re
-import sys
 
+from .local_files import is_dataless as _is_dataless
 from .provider_usage import attempt_usage as _usage_state, claude_usage, COMPLETENESS_RANK
 
 
@@ -32,11 +32,6 @@ _STATUS_BUCKETS = {
     'failed': 'failed',
     'budget_exhausted': 'failed',
 }
-
-# macOS SF_DATALESS: file content lives only in iCloud and is not locally
-# materialized. Touching such files (even via read_text) can block for
-# minutes while the OS tries to download them; skip them outright.
-_SF_DATALESS = 0x40000000
 
 
 def _status_bucket(status):
@@ -62,16 +57,6 @@ def _parse_since(value):
             f'since must be a timezone-aware ISO 8601 timestamp, got {value!r}'
         )
     return parsed
-
-
-def _is_dataless(path):
-    if sys.platform != 'darwin':
-        return False
-    try:
-        flags = path.lstat().st_flags
-    except (OSError, AttributeError):
-        return False
-    return bool(flags & _SF_DATALESS)
 
 
 def _attempt_identity(run_dir, record, ordinal):

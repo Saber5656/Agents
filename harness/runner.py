@@ -1587,6 +1587,7 @@ def main(argv=None):
     s=commands.add_parser('status')
     s.add_argument('--db',type=Path,help='Read-only TaskStore SQLite path')
     s.add_argument('--service-db',type=Path,help='Read-only service SQLite path')
+    s.add_argument('--lifecycle',type=Path,help='Read-only chat lifecycle registry JSON path')
     s.add_argument('--json',action='store_true')
     for mode in ('run','review'):
         p=commands.add_parser(mode)
@@ -1637,7 +1638,8 @@ def main(argv=None):
             db=args.db or (Path(agents_root)/'.local'/'tasks.sqlite3' if agents_root else None)
             service_db=args.service_db or (
                 Path(agents_root)/'.local'/'service.sqlite3' if agents_root else None)
-            report=build_status(db_path=db, service_db_path=service_db, agents_root=agents_root)
+            report=build_status(db_path=db, service_db_path=service_db, agents_root=agents_root,
+                                lifecycle_path=args.lifecycle)
             print(emit_status(report,as_json=args.json))
             return 0
         selected=terminal_environment(current) if args.environment=='terminal' else current

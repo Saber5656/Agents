@@ -5,7 +5,7 @@ description: >
   「素材からショート動画」「JSON台本から動画」「short-animation-harnessで作成・修正」で使う。
   実写のtext-to-video、既存動画の単純変換、動画の分析だけ、投稿だけの依頼は対象外。
 user-invocable: true
-category: Media
+category: Utility
 status: active
 created: 2026-10-18
 purpose: 素材と台本から再現可能な短編動画を制作し、実出力を確認して引き渡す

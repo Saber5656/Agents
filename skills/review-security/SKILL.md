@@ -11,10 +11,12 @@ updated: 2026-09-08
 ---
 # Security review
 
-This is a scope preset for an explicitly requested security review. Use the
-single local `python -m harness.runner review` owner with role `tech-security`.
-The caller selects exactly one provider, model, effort, workspace, and prompt;
-do not start a security subagent, historical Saihai route, or external bot.
+Use `python -m harness.runner review` with `--role tech-security` for this
+security preset. A bounded `python3 -m harness delegate --kind review` can
+inspect a stated security question using the supplied brief. The named role
+file is loaded only by the role-based command. Choose the route that covers
+the request and reuse any matching review of unchanged evidence. Do not
+start an extra bot or reactivate a retired workflow.
 
 The provider receives a read-only surface. Do not edit files, execute mutation
 commands, change credentials/configuration, publish findings, or start extra
