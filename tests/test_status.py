@@ -318,6 +318,63 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(retry_job["updates"][0]["evidence_links"], ["vault://retry"])
         self.assertEqual(service_db.read_bytes(), before)
 
+    def test_auth_blocker_is_separate_from_technical_retries_and_keeps_schedule(self):
+        service_db = self.root / ".local" / "service-auth-retry.sqlite3"
+        service_db.parent.mkdir()
+        with sqlite3.connect(service_db) as conn:
+            conn.executescript(SCHEMA)
+            conn.execute("INSERT INTO service_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         ("job-auth-retry", "task-auth-retry", str(self.root / "work"),
+                          str(self.root / "run"), "default", "prompt", "context", "gpt-5.6-luna",
+                          "low", 300, 30, 3600, "needs_verification", 19,
+                          "2099-01-01T00:00:00+00:00", "subscription login is not authenticated",
+                          "2026-01-01", "2026-01-01"))
+            conn.commit()
+        result = build_status(db_path=None, service_db_path=service_db)
+        service = result["service"]
+        self.assertEqual(service["retries"], [])
+        self.assertEqual(service["auth_required"][0]["next_attempt_at"], "2099-01-01T00:00:00+00:00")
+        self.assertIn("restore the subscription", result["next_actions"][0]["action"])
+        self.assertIn("2099-01-01", result["next_actions"][0]["action"])
+
+    def test_needs_verification_auth_error_overlays_task_state_without_false_completion(self):
+        with self.store() as store:
+            task = store.create_task(purpose="auth verification", execution_status="needs_verification",
+                                     acceptance_evidence=["acceptance"])
+        service_db = self.root / ".local" / "service-auth-task.sqlite3"
+        service_db.parent.mkdir()
+        with sqlite3.connect(service_db) as conn:
+            conn.executescript(SCHEMA)
+            conn.execute("INSERT INTO service_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         ("job-auth-task", task["id"], str(self.root / "work"), str(self.root / "run"),
+                          "default", "prompt", "context", "gpt-5.6-luna", "low", 300, 30, 3600,
+                          "needs_verification", 1, "2099-01-01T00:00:00+00:00",
+                          "subscription login is not authenticated", "2026-01-01", "2026-01-01"))
+            conn.commit()
+        view = build_status(db_path=self.db, service_db_path=service_db)["tasks"][0]
+        self.assertEqual(view["lifecycle"], "auth_failed")
+        self.assertIn("2099-01-01", view["next_action"])
+        self.assertFalse(view["stages"]["usable"])
+
+    def test_verified_task_keeps_issueization_action_when_service_has_stale_error(self):
+        with self.store() as store:
+            task = store.create_task(purpose="verified task", execution_status="verified",
+                                     acceptance_evidence=["acceptance"], completion_evidence=["receipt"])
+            store.add_acceptance_evidence(task["id"], "acceptance", verified=True)
+        service_db = self.root / ".local" / "service-stale.sqlite3"
+        service_db.parent.mkdir()
+        with sqlite3.connect(service_db) as conn:
+            conn.executescript(SCHEMA)
+            conn.execute("INSERT INTO service_jobs VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         ("job-stale", task["id"], str(self.root / "work"), str(self.root / "run"),
+                          "default", "prompt", "context", "gpt-5.6-luna", "low", 300, 30, 3600,
+                          "needs_verification", 1, "2099-01-01T00:00:00+00:00",
+                          "subscription login is not authenticated", "2026-01-01", "2026-01-01"))
+            conn.commit()
+        view = build_status(db_path=self.db, service_db_path=service_db)["tasks"][0]
+        self.assertEqual(view["lifecycle"], "awaiting_verification")
+        self.assertNotIn("restore the subscription", view["next_action"] or "")
+
     def test_missing_and_corrupt_sources_are_uncertain_without_initialization(self):
         missing = self.root / "missing.sqlite3"
         corrupt = self.root / "corrupt.sqlite3"

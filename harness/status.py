@@ -280,6 +280,12 @@ def _next_action(lifecycle, issueization):
     return "inspect the task evidence and determine the next recovery action"
 
 
+def _auth_next_action(job, issueization):
+    retry = job.get("next_attempt_at")
+    schedule = f"; scheduled retry at {retry}" if retry else "; no retry is scheduled"
+    return "restore the subscription provider login before the next verification attempt" + schedule
+
+
 def _task_views(connection):
     required = {"tasks", "task_acceptance", "task_completion", "task_evidence"}
     if not required.issubset(_tables(connection)):
@@ -412,7 +418,7 @@ def _service_view(connection):
                 if isinstance(value, (int, float)) and not isinstance(value, bool):
                     usage[key] = usage.get(key, 0) + value
     result = []
-    retries, holds, queued = [], [], []
+    retries, holds, auth_required, queued = [], [], [], []
     for job in jobs:
         item = dict(job)
         item["updates"] = updates_by_job.get(job["id"], [])
@@ -420,19 +426,22 @@ def _service_view(connection):
         item["error_history"] = [x.get("error") for x in item["attempts"] if x.get("error")]
         state = (job.get("state") or "unknown").lower()
         error = (job.get("last_error") or "").lower()
-        item["wait_kind"] = "held_cost_or_security" if state in {"held", "blocked"} or any(
+        auth_failure = any(token in error for token in ("auth", "login", "unauthorized", "not logged"))
+        item["wait_kind"] = "authentication_required" if auth_failure else ("held_cost_or_security" if state in {"held", "blocked"} or any(
             token in error for token in ("extra-billing", "security", "paid", "fee")) else (
-                "technical_retry" if state in {"retry", "pending", "waiting"} else None)
+                "technical_retry" if state in {"retry", "pending", "waiting"} else None))
         if item["wait_kind"] == "held_cost_or_security":
             holds.append(item)
         elif item["wait_kind"] == "technical_retry":
             retries.append(item)
+        elif item["wait_kind"] == "authentication_required":
+            auth_required.append(item)
         if state in {"pending", "retry", "waiting"}:
             queued.append({"job_id": job["id"], "task_id": job.get("task_id"),
                            "resource": job.get("resource"), "next_attempt_at": job.get("next_attempt_at")})
         result.append(item)
     return {"state": "available", "jobs": result, "queued_resources": queued,
-            "retries": retries, "holds": holds, "usage": usage,
+            "retries": retries, "auth_required": auth_required, "holds": holds, "usage": usage,
             "updates": updates, "attempts": attempts}
 
 
@@ -455,10 +464,14 @@ def _merge_service_progress(tasks, service):
         state = (latest.get("state") or "").lower()
         error = (latest.get("last_error") or "").lower()
         auth_failure = any(token in error for token in ("auth", "login", "unauthorized", "not logged"))
-        if task["lifecycle"] in {"planned", "running"} and auth_failure:
+        fully_verified = (task.get("execution_status") in {"verified", "completed", "complete"}
+                          and task.get("acceptance")
+                          and all(item["verified"] for item in task["acceptance"])
+                          and task.get("completion_evidence"))
+        if task["lifecycle"] in {"planned", "running", "needs_verification", "awaiting_verification"} and auth_failure and not fully_verified:
             task["lifecycle"] = "auth_failed"
             task["stages"]["execution"] = state or "auth_error"
-            task["next_action"] = _next_action("auth_failed", task["issueization"])
+            task["next_action"] = _auth_next_action(latest, task["issueization"])
         elif task["lifecycle"] == "planned" and state in {"running", "reconciling"}:
             task["lifecycle"] = "running"
             task["stages"]["execution"] = state
@@ -491,7 +504,7 @@ def build_status(*, db_path=None, service_db_path=None, agents_root=None):
     elif task_source["state"] in {"missing", "corrupt", "not_configured", "uncertain"}:
         uncertainties.append("task store is unavailable")
     service = {"state": service_source["state"], "jobs": [], "queued_resources": [],
-               "retries": [], "holds": [], "usage": {}, "updates": [], "attempts": []}
+               "retries": [], "auth_required": [], "holds": [], "usage": {}, "updates": [], "attempts": []}
     if service_connection is not None:
         try:
             service = _service_view(service_connection)
@@ -516,6 +529,8 @@ def build_status(*, db_path=None, service_db_path=None, agents_root=None):
         next_actions.append({"job_id": item["id"], "action": "held for explicit cost/security review"})
     for item in service["retries"]:
         next_actions.append({"job_id": item["id"], "action": "technical retry is scheduled; no user approval is implied"})
+    for item in service["auth_required"]:
+        next_actions.append({"job_id": item["id"], "action": _auth_next_action(item, None)})
     complete = bool(tasks) and not uncertainties and all(task["lifecycle"] in {
         "complete", "verified", "published", "merged", "usable"
     } for task in tasks) and all(
