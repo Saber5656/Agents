@@ -44,10 +44,10 @@ records, never on an ordinary failure or an authentication error, and never
 promotes to a higher-cost model. Falling back once from Claude to Codex does
 not fall back again.
 
-Passing `provider="codex"` preserves the original single-provider semantics
-exactly: the job runs only the configured Codex `model`, with no Claude
-attempt and no automatic fallback. This is how an explicitly selected Codex
-model keeps its original behavior. A job enrolled before this column existed
+An explicit `provider="codex"` selects a Codex worker running the configured
+`model` without a worker fallback. The separate acceptance verifier still
+starts with Claude. A successful Codex attempt can therefore be waiting for
+the verifier's subscription login. A job enrolled before this column existed
 is migrated to `provider="codex"` on the next restart, so an already
 scheduled or resumed job keeps running the provider it started with instead
 of silently moving onto the new default; only a fresh enrollment adopts the
@@ -63,8 +63,9 @@ key also reports that): `authMethod` must be `"claude.ai"`, `apiProvider`
 must be `"firstParty"`, and `subscriptionType` must be a truthy plan name. A
 `provider="codex"` job keeps the original `codex login status`
 ChatGPT-subscription check. Both routes still reject the existing separately
-billed API-route environment variables (`OPENAI_API_KEY`, `OPENAI_BASE_URL`,
-`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, `CODEX_API_KEY`) plus the
+billed API-route environment variables (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_API_BASE`,
+`AZURE_OPENAI_API_KEY`, `AZURE_OPENAI_ENDPOINT`, `ANTHROPIC_API_KEY`,
+`ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN`, `CODEX_API_KEY`) plus the
 Bedrock/Vertex/Foundry paid-route variables
 (`CLAUDE_CODE_USE_BEDROCK`, `AWS_BEARER_TOKEN_BEDROCK`,
 `CLAUDE_CODE_USE_VERTEX`, `ANTHROPIC_VERTEX_PROJECT_ID`,
@@ -80,8 +81,8 @@ inference, using the same guard as the ordinary Codex path.
 The guard is attached to that job's executor and preserves its streaming
 records; it never replaces a shared module function used by other workers.
 
-The acceptance verifier (`default_verifier`) follows the identical policy
-independently of the worker's own provider: it always attempts Claude
+The acceptance verifier (`default_verifier`) selects its own provider.
+Regardless of the worker provider, it checks Claude login and attempts Claude
 `sonnet`/`low` first and falls back to Codex `gpt-5.6-luna`/`low` only when
 Claude's own turn is classified `usage_limit` and the Codex subscription
 login itself verifies; both provider turns share one overall time budget
@@ -191,6 +192,13 @@ ancestors are checked for trusted ownership and writable modes before SQLite
 opens the file.
 
 ## Authentication boundary
+
+The read-only `python3 -m harness status --json` view separates
+`service.auth_required` from technical `service.retries` and explicit
+`service.holds`. An authentication error can coexist with a scheduled
+`next_attempt_at`. Check the failing stage before selecting which subscription
+to restore. The job's worker provider alone does not identify the verifier.
+The attempt history remains available when the current wait clears.
 
 The production worker requires a subscription login for its provider to
 succeed: `claude auth status --json` (`loggedIn: true`, `authMethod:
