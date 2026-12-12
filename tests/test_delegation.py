@@ -166,6 +166,26 @@ class DelegationTests(unittest.TestCase):
         listed = {entry['path'] for entry in index['records']}
         self.assertTrue({'README.md', 'request.md', 'response.md', 'result.json'} <= listed)
 
+    def test_reuse_keeps_the_final_receipt_and_does_not_duplicate_model_observations(self):
+        self.assertEqual(self.invoke()[0], 0)
+        result = self.run_dir / 'result.json'
+        before = result.read_bytes()
+        code, resumed = self.invoke('--resume')
+        self.assertEqual(code, 0)
+        self.assertEqual(len(resumed['model_observations']), 1)
+        self.assertEqual(result.read_bytes(), before)
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_final_review_cannot_be_promoted_by_replaying_a_later_log(self):
+        self.env['ANSWER'] = '{"verdict":"incomplete","findings":[],"limitations":["missing evidence"]}'
+        self.assertEqual(self.invoke(kind='review')[0], 2)
+        (self.run_dir / '0-claude-stdout.jsonl').write_text(json.dumps({
+            'type': 'result', 'subtype': 'success',
+            'structured_output': {'verdict': 'approve', 'findings': [], 'limitations': []}}))
+        code, resumed = self.invoke('--resume', kind='review')
+        self.assertEqual((code, resumed['status']), (2, 'review_incomplete'))
+        self.assertEqual(len(self.calls()), 2)
+
     def test_quota_is_the_only_automatic_switch_and_both_logins_are_checked(self):
         self.env['QUOTA'] = '1'
         code, result = self.invoke()
@@ -183,6 +203,7 @@ class DelegationTests(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertEqual(result['status'], 'auth_error')
         self.assertEqual([call[0] for call in self.calls()], ['claude'])
+        self.assertNotIn('(after.json)', (self.run_dir / 'README.md').read_text())
 
     def test_reject_ambiguous_subscription_and_paid_routes(self):
         self.env['LOGIN'] = 'Not logged in using ChatGPT'

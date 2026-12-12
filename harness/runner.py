@@ -29,6 +29,7 @@ from .provider_usage import (usage_record as _usage_record, attempt_usage,
                              claude_usage, COMPLETENESS_RANK)
 
 ROOT = Path(__file__).resolve().parents[1]
+TERMINAL_RESPONSES = ('completed', 'review_findings', 'review_incomplete', 'worker_incomplete')
 REVIEW_SCHEMA = {
     'type': 'object', 'additionalProperties': False,
     'properties': {
@@ -1096,6 +1097,11 @@ def _reconcile_existing(run_dir, summary, env):
             summary['process_reconciliation'] = states
             save(Path(run_dir)/'result.json', summary, env)
             return status
+    # Replaying raw output is for interrupted work. A settled delegation
+    # already has a verdict. Preserve it even if its raw log later changes.
+    # Legacy task discovery intentionally revalidates its capture on resume.
+    if summary.get('delegation') and summary['status'] in TERMINAL_RESPONSES:
+        return None
     latest = len(summary.get('attempts', [])) - 1
     record = next((r for r in records if r.get('attempt') == latest), None)
     summary.pop('active_process', None)
@@ -1214,7 +1220,7 @@ def _run_job(job, env, executor=None, run_dir=None, resume=False):
         active = _reconcile_existing(run_dir, old_summary, env)
         if active:
             return json.loads(redact(json.dumps(old_summary, ensure_ascii=False), env))
-        if old_summary.get('status') in ('completed', 'review_findings', 'review_incomplete', 'worker_incomplete'):
+        if old_summary.get('status') in TERMINAL_RESPONSES:
             return json.loads(redact(json.dumps(old_summary, ensure_ascii=False), env))
         if job.delegation and not resume:
             return json.loads(redact(json.dumps(old_summary, ensure_ascii=False), env))
@@ -1266,7 +1272,7 @@ def _run_job(job, env, executor=None, run_dir=None, resume=False):
         elif (previous.get('status') == 'usage_limit' and previous_index + 1 < len(providers)
               and previous_provider == 'claude'):
             start_provider = previous_index + 1
-        elif previous.get('status') not in ('completed', 'review_findings', 'review_incomplete'):
+        elif previous.get('status') not in TERMINAL_RESPONSES:
             # An explicit resume retries the same provider after a recoverable
             # terminal failure. Quota fallback remains the only automatic
             # provider switch.
@@ -1396,8 +1402,9 @@ def _run_job(job, env, executor=None, run_dir=None, resume=False):
             break
     save(run_dir/'result.json', summary, env)
     save(run_dir/'response.md', summary.get('text',''),env)
+    after_link = '- [終了時](after.json)\n' if (run_dir/'after.json').is_file() else ''
     save(run_dir/'README.md', '# CLI 実行記録\n\n'
-         '- [依頼](request.md)\n- [開始時](before.json)\n- [終了時](after.json)\n'
+         f'- [依頼](request.md)\n- [開始時](before.json)\n{after_link}'
          '- [結果と使用量](result.json)\n- [返却内容](response.md)\n- [コンテキスト索引](context-index.json)\n\n'
          '各 attempt の prompt・command・stdout・stderr・state も同じフォルダに保存する。\n'
          '出力は実行中から保存し、秘密値は検出可能な範囲で伏せる。\n'
