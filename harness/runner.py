@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+import hashlib
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import json
@@ -22,16 +23,17 @@ import threading
 import time
 import uuid
 
+from . import delegation
 from .status import build_status, emit_status
 from .provider_usage import (usage_record as _usage_record, attempt_usage,
                              claude_usage, COMPLETENESS_RANK)
 
 ROOT = Path(__file__).resolve().parents[1]
 REVIEW_SCHEMA = {
-    'type': 'object',
+    'type': 'object', 'additionalProperties': False,
     'properties': {
         'verdict': {'type': 'string', 'enum': ['approve', 'request_changes', 'incomplete']},
-        'findings': {'type': 'array', 'items': {'type': 'object', 'properties': {
+        'findings': {'type': 'array', 'items': {'type': 'object', 'additionalProperties': False, 'properties': {
             'severity': {'type': 'string'}, 'file': {'type': 'string'},
             'issue': {'type': 'string'}, 'evidence': {'type': 'array', 'items': {'type': 'string'}},
         }, 'required': ['severity', 'file', 'issue', 'evidence']}},
@@ -72,6 +74,7 @@ class Job:
     task_store_db: Path | None = None
     devin_model: str = 'swe-2-medium'
     cursor_model: str | None = None
+    delegation: dict | None = None
 
 
 @dataclass
@@ -613,6 +616,9 @@ def _classify(provider, events, error, code):
 
 
 def build_command(provider, mode, model, effort, *, add_dirs=(), output_schema=None):
+    if mode not in ('run', 'review', 'research'):
+        raise ValueError('Unknown job mode')
+    read_only = mode in ('research', 'review')
     if provider == 'cursor':
         if mode != 'run':
             raise ValueError('Cursor review is not supported; select Claude or Codex for read-only review')
@@ -630,20 +636,20 @@ def build_command(provider, mode, model, effort, *, add_dirs=(), output_schema=N
     if provider not in ('claude', 'codex'):
         raise ValueError('Unknown provider: ' + provider)
     if provider == 'claude':
-        tools = 'Read,Grep,Glob' if mode == 'review' else 'Read,Grep,Glob,Edit,Write,Bash'
+        tools = 'Read,Grep,Glob' if read_only else 'Read,Grep,Glob,Edit,Write,Bash'
         command = ['claude', '-p', '--model', model, '--effort', effort,
                    '--output-format', 'stream-json', '--verbose', '--safe-mode',
-                   '--permission-mode', 'dontAsk' if mode == 'review' else 'auto',
+                   '--permission-mode', 'dontAsk' if read_only else 'auto',
                    '--tools', tools, '--no-chrome', '--disable-slash-commands',
                    '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
                    '--no-session-persistence']
-        if mode == 'review':
+        if read_only:
             command += ['--allowedTools', 'Read,Grep,Glob']
         if output_schema is not None:
             command += ['--json-schema', json.dumps(output_schema, ensure_ascii=False)]
         return command
     command = ['codex', 'exec', '--ignore-user-config', '--ephemeral', '--json',
-            '--skip-git-repo-check', '-m', model, '-s', 'read-only' if mode == 'review' else 'workspace-write',
+            '--skip-git-repo-check', '-m', model, '-s', 'read-only' if read_only else 'workspace-write',
             '-c', 'approval_policy="never"', '-c', f'model_reasoning_effort="{effort}"',
             '-c', 'skills.max_context_tokens=1']
     for feature in ('multi_agent', 'apps', 'plugins', 'browser_use', 'computer_use', 'image_generation'):
@@ -766,10 +772,20 @@ def snapshot(workspace):
 
 
 def _job_snapshot(job):
-    if job.mode == 'review' and job.workspace.resolve().is_relative_to(job.vault.resolve()):
-        return {'head': 'not_collected', 'status': 'not_collected', 'diff': 'not_collected',
-                'reason': 'read_only_vault_review'}
-    return snapshot(job.workspace)
+    if job.mode in ('research', 'review') and job.workspace.resolve().is_relative_to(job.vault.resolve()):
+        result = {'head': 'not_collected', 'status': 'not_collected', 'diff': 'not_collected',
+                  'reason': 'read_only_vault_review'}
+    else:
+        result = snapshot(job.workspace)
+    if job.delegation and job.delegation.get('files'):
+        result['files'] = delegation.review_files(job.workspace, job.delegation['files'])
+    return result
+
+
+def _review_digest(snapshot):
+    # Redact the saved snapshot, but compare the original evidence before redaction.
+    serialized = json.dumps(snapshot, sort_keys=True, ensure_ascii=False)
+    return hashlib.sha256(serialized.encode()).hexdigest()
 
 
 HANDOFF_BYTES = 4096
@@ -865,6 +881,20 @@ def review_verdict(text):
     except (ValueError, AttributeError):
         pass
     return 'review_incomplete'
+
+
+def _final_status(parsed, summary):
+    if parsed.status != 'completed':
+        return parsed.status
+    if summary.get('mode') == 'review':
+        return review_verdict(parsed.text)
+    if summary.get('delegation'):
+        return delegation.worker_status(parsed.text, summary['delegation'])
+    return parsed.status
+
+
+def exit_code(status):
+    return 0 if status == 'completed' else 3 if status == 'review_findings' else 2
 
 
 def _load_record(path):
@@ -973,6 +1003,12 @@ def _context_index(run_dir, env, complete=False):
     return index
 
 
+def _index_result(run_dir, summary, env):
+    pending = any((_load_record(path) or {}).get('output_pending')
+                  for path in Path(run_dir).glob('*-state.json'))
+    return _context_index(run_dir, env, complete=summary['status'] != 'running' and not pending)
+
+
 def _summary_is_valid(value):
     return (isinstance(value, dict) and isinstance(value.get('status'), str)
             and isinstance(value.get('attempts'), list)
@@ -1010,7 +1046,7 @@ def _reconcile_captured_attempt(run_dir, summary, state_record, env):
             summary['usage'] = _usage_summary(summary['attempts'])
             save(Path(run_dir) / 'result.json', summary, env)
         return False
-    final_status = review_verdict(parsed.text) if parsed.status == 'completed' and summary.get('mode') == 'review' else parsed.status
+    final_status = _final_status(parsed, summary)
     observation = _model_observation(attempt.get('requested_model'), parsed.actual_model,
                                      parsed.model_verified)
     attempt.update({'status': final_status, 'exit_code': state_record.get('exit_code', 0),
@@ -1090,6 +1126,29 @@ def run_job(job, env, executor=None, run_dir=None, resume=False):
         return _run_job(job, env, executor, directory, resume)
 
 
+def _job_prompt(job):
+    if job.delegation:
+        return job.prompt
+    instruction = ('依頼された作業を実行する。追加エージェントの起動は行わず、現在の成果を保持する。\n')
+    if job.mode == 'run' and job.task_id:
+        instruction += ('これは元の assigned task の実行であり、元作業を最後まで修復・テスト・delivery する責任を持つ。\n'
+                        f'元 task ID: {job.task_id}\n'
+                        '実行中に見つけた unrelated improvement は実装せず、GitHub Issue も作らず、'
+                        '末尾に agents_worker_capture JSON envelope として記録する。\n'
+                        'envelope の各 discovery は event_key, purpose, expected_result, evidence_links を含める。\n'
+                        'accepted review defect が元 assigned task の範囲なら follow-up にせず修復し、テストする。\n')
+    if job.mode == 'review':
+        instruction += ('レビューの実行は依頼済み。読み取りだけで確認し、実施許可を再質問しない。\n'
+                        '不足情報は limitations に記録する。修正、コマンド実行、外部操作を行わない。\n'
+                        '指摘の採否と修正方針は呼び出し元のメインエージェントが判断する。'
+                        'ユーザーに修正許可を求めず、根拠と影響を返す。\n'
+                        'JSON オブジェクトのみ返す: {"verdict":"approve|request_changes|incomplete",'
+                        '"findings":[{"severity":"high|medium|low","file":"path:line",'
+                        '"issue":"根拠と影響","evidence":["確認した差分または実行結果"]}],'
+                        '"limitations":[]}。修正が必要なら request_changes、判断不能なら incomplete。\n')
+    return instruction + '\nユーザーの依頼:\n' + job.prompt
+
+
 def _run_job(job, env, executor=None, run_dir=None, resume=False):
     executor = executor or execute
     # A per-job wrapper can retain execute's streaming contract without
@@ -1119,10 +1178,17 @@ def _run_job(job, env, executor=None, run_dir=None, resume=False):
         raise ValueError('run_dir must be a directory')
     run_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
     old_summary = _load_record(run_dir/'result.json') if existing else None
+    request_digest = hashlib.sha256(redact(job.prompt, env).encode()).hexdigest()
+    scoped_review = job.mode == 'review' and job.delegation is not None
     if existing and (run_dir/'result.json').exists() and not _summary_is_valid(old_summary):
         return {'run_dir': str(run_dir), 'status': 'incomplete',
                 'error': 'corrupt_result_record', 'recovery': 'preserved_original_record'}
     if old_summary:
+        if (old_summary.get('mode', job.mode) != job.mode or
+                old_summary.get('request_digest', request_digest) != request_digest or
+                old_summary.get('delegation') != job.delegation):
+            return {'run_dir': str(run_dir), 'status': 'incomplete',
+                    'error': 'request_mismatch', 'recovery': 'preserved_original_record'}
         if old_summary.get('capture_config') != capture_config:
             return {'run_dir': str(run_dir), 'status': 'incomplete',
                     'error': 'capture_configuration_mismatch', 'recovery': 'preserved_original_record'}
@@ -1141,39 +1207,37 @@ def _run_job(job, env, executor=None, run_dir=None, resume=False):
                     return {'run_dir': str(run_dir), 'status': 'incomplete',
                             'error': 'workspace_mismatch', 'recovery': 'preserved_original_record'}
     if old_summary:
+        if scoped_review and (old_summary.get('error') == 'review_evidence_changed' or
+                              _review_digest(_job_snapshot(job)) != old_summary.get('review_digest')):
+            return {'run_dir': str(run_dir), 'status': 'incomplete',
+                    'error': 'review_evidence_changed', 'recovery': 'preserved_original_record'}
         active = _reconcile_existing(run_dir, old_summary, env)
         if active:
             return json.loads(redact(json.dumps(old_summary, ensure_ascii=False), env))
-        if old_summary.get('status') in ('completed', 'review_findings', 'review_incomplete'):
+        if old_summary.get('status') in ('completed', 'review_findings', 'review_incomplete', 'worker_incomplete'):
             return json.loads(redact(json.dumps(old_summary, ensure_ascii=False), env))
-    instruction = ('依頼された作業を実行する。追加エージェントの起動は行わず、現在の成果を保持する。\n')
-    if job.mode == 'run' and job.task_id:
-        instruction += ('これは元の assigned task の実行であり、元作業を最後まで修復・テスト・delivery する責任を持つ。\n'
-                        f'元 task ID: {job.task_id}\n'
-                        '実行中に見つけた unrelated improvement は実装せず、GitHub Issue も作らず、'
-                        '末尾に agents_worker_capture JSON envelope として記録する。\n'
-                        'envelope の各 discovery は event_key, purpose, expected_result, evidence_links を含める。\n'
-                        'accepted review defect が元 assigned task の範囲なら follow-up にせず修復し、テストする。\n')
-    if job.mode == 'review':
-        instruction += ('レビューの実行は依頼済み。読み取りだけで確認し、実施許可を再質問しない。\n'
-                        '不足情報は limitations に記録する。修正、コマンド実行、外部操作を行わない。\n'
-                        '指摘の採否と修正方針は呼び出し元のメインエージェントが判断する。'
-                        'ユーザーに修正許可を求めず、根拠と影響を返す。\n'
-                        'JSON オブジェクトのみ返す: {"verdict":"approve|request_changes|incomplete",'
-                        '"findings":[{"severity":"high|medium|low","file":"path:line",'
-                        '"issue":"根拠と影響","evidence":["確認した差分または実行結果"]}],'
-                        '"limitations":[]}。修正が必要なら request_changes、判断不能なら incomplete。\n')
-    prompt = instruction + '\nユーザーの依頼:\n' + job.prompt
-    if (run_dir/'request.md').exists():
+        if job.delegation and not resume:
+            return json.loads(redact(json.dumps(old_summary, ensure_ascii=False), env))
+    prompt = _job_prompt(job)
+    if job.delegation:
+        if not old_summary and (run_dir/'request.md').exists():
+            raise ValueError('Existing request without result. Preserve it and use a fresh run directory.')
+    elif (run_dir/'request.md').exists():
         prompt = (run_dir/'request.md').read_text()
-    else:
-        save(run_dir/'request.md', prompt, env)
-    if not (run_dir/'before.json').exists():
-        save(run_dir/'before.json', _job_snapshot(job), env)
     summary = old_summary or {'run_dir':str(run_dir), 'workspace':str(job.workspace), 'mode':job.mode,
                               'status':'running','attempts':[], 'model_observations': []}
+    if (scoped_review and not old_summary) or not (run_dir/'before.json').exists():
+        before = _job_snapshot(job)
+        save(run_dir/'before.json', before, env)
+        if scoped_review:
+            summary['review_digest'] = _review_digest(before)
+    if not (run_dir/'request.md').exists():
+        save(run_dir/'request.md', prompt, env)
     summary.setdefault('attempts', [])
     summary.setdefault('model_observations', [])
+    summary['request_digest'] = request_digest
+    if job.delegation:
+        summary['delegation'] = job.delegation
     summary['status'] = 'running'
     summary['startup'] = {'workspace': str(job.workspace), 'vault': str(job.vault),
                           'environment_keys': {key: bool(env.get(key)) for key in AUTH_KEYS}}
@@ -1222,12 +1286,26 @@ def _run_job(job, env, executor=None, run_dir=None, resume=False):
         if remaining <= 0:
             summary['status'] = 'timeout'
             break
+        if job.delegation:
+            blocked = delegation.preflight(provider, env, remaining)
+            if blocked:
+                summary.update(status=blocked['status'], text=blocked['reason'], preflight=blocked)
+                break
+            summary.pop('preflight', None)
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                summary['status'] = 'timeout'
+                break
         model = {'claude': job.claude_model, 'codex': job.codex_model, 'devin': job.devin_model,
                  'cursor': job.cursor_model}[provider]
         attempt_no = len(summary['attempts'])
+        schema = REVIEW_SCHEMA if job.mode == 'review' else delegation.work_schema(job.delegation)
         argv = build_command(provider, job.mode, model, job.effort,
                              add_dirs=capture_dirs if provider == 'codex' else (),
-                             output_schema=REVIEW_SCHEMA if job.mode == 'review' else None)
+                             output_schema=schema)
+        if job.delegation and provider == 'codex':
+            save(run_dir/'schema.json', schema, env)
+            argv[-1:-1] = ['--output-schema', str(run_dir/'schema.json'), '-c', 'web_search="disabled"']
         stem = f'{attempt_no}-{provider}'
         state_path = run_dir/f'{stem}-state.json'
         stdout_path = run_dir/f'{stem}-stdout.jsonl'
@@ -1252,7 +1330,7 @@ def _run_job(job, env, executor=None, run_dir=None, resume=False):
         save(run_dir/'result.json', summary, env)
         _context_index(run_dir, env)
         provider_env = dict(env)
-        if provider == 'claude' and job.mode == 'review':
+        if provider == 'claude' and job.mode in ('review', 'research'):
             provider_env['CLAUDE_CODE_DISABLE_GIT_INSTRUCTIONS'] = '1'
         try:
             attempt_started = time.monotonic()
@@ -1289,7 +1367,18 @@ def _run_job(job, env, executor=None, run_dir=None, resume=False):
         summary['model_verified'] = observation['model_verified']
         summary['model_mismatch'] = observation['model_mismatch']
         state_record = _load_record(state_path) or {}
-        final_status = review_verdict(parsed.text) if parsed.status == 'completed' and job.mode == 'review' else parsed.status
+        final_status = _final_status(parsed, summary)
+        try:
+            after = _job_snapshot(job)
+        except (OSError, ValueError) as exc:
+            if not scoped_review:
+                raise
+            after = {'error': 'evidence_unavailable', 'reason': str(exc)}
+        summary['text'] = parsed.text
+        if scoped_review and _review_digest(after) != summary['review_digest']:
+            final_status = 'review_incomplete'
+            summary['error'] = 'review_evidence_changed'
+            summary['text'] = 'Review evidence changed. The recorded answer is no longer applicable.'
         attempt['status'] = final_status
         state_record.update({'run_dir': str(run_dir), 'attempt': attempt_no, 'provider': provider,
                              'requested_model': model, 'status': final_status,
@@ -1298,10 +1387,8 @@ def _run_job(job, env, executor=None, run_dir=None, resume=False):
         save(state_path, state_record, env)
         state_record['status'] = final_status
         summary['status'] = final_status
-        summary['text'] = parsed.text
         _complete_capture(summary)
         summary['usage'] = _usage_summary(summary['attempts'])
-        after = _job_snapshot(job)
         save(run_dir/'after.json', after, env)
         save(run_dir/'result.json',summary,env)
         _context_index(run_dir, env)
@@ -1309,7 +1396,6 @@ def _run_job(job, env, executor=None, run_dir=None, resume=False):
             break
     save(run_dir/'result.json', summary, env)
     save(run_dir/'response.md', summary.get('text',''),env)
-    _context_index(run_dir, env, complete=summary.get('status') != 'running' and not any((_load_record(p) or {}).get('output_pending') for p in run_dir.glob('*-state.json')))
     save(run_dir/'README.md', '# CLI 実行記録\n\n'
          '- [依頼](request.md)\n- [開始時](before.json)\n- [終了時](after.json)\n'
          '- [結果と使用量](result.json)\n- [返却内容](response.md)\n- [コンテキスト索引](context-index.json)\n\n'
@@ -1317,6 +1403,7 @@ def _run_job(job, env, executor=None, run_dir=None, resume=False):
          '出力は実行中から保存し、秘密値は検出可能な範囲で伏せる。\n'
          'actual_model は provider が返した場合だけ記録し、未提供時は null とする。\n'
          'completed は CLI の正常終了またはレビュー承認を示し、成果物のテスト・公開完了を保証しない。\n',env)
+    _index_result(run_dir, summary, env)
     return json.loads(redact(json.dumps(summary,ensure_ascii=False),env))
 
 
@@ -1475,6 +1562,7 @@ def main(argv=None):
     parser.add_argument('--env-file',type=Path,default=ROOT/'.env')
     parser.add_argument('--environment',choices=('terminal','current'),default='terminal')
     commands=parser.add_subparsers(dest='command',required=True)
+    delegation.add_parser(commands)
     u=commands.add_parser('usage', help='Read observed delegation usage without running a provider')
     u.add_argument('--json', action='store_true')
     u.add_argument('--since', help='Timezone-aware ISO 8601 start time')
@@ -1513,6 +1601,8 @@ def main(argv=None):
     args=parser.parse_args(argv)
     try:
         current=dict(os.environ)
+        if args.command == 'delegate' and args.plan:
+            return delegation.main(args, current)
         if args.command=='usage':
             from .usage import build_usage_report, emit_usage
             env=load_dotenv(args.env_file,current)
@@ -1537,6 +1627,8 @@ def main(argv=None):
             return 0
         selected=terminal_environment(current) if args.environment=='terminal' else current
         env=load_dotenv(args.env_file,selected)
+        if args.command == 'delegate':
+            return delegation.main(args, env)
         vault=Path(env['AGENTS_VAULT_ROOT']) if env.get('AGENTS_VAULT_ROOT') else None
         if args.command=='gh':
             command=args.arguments[1:] if args.arguments[:1]==['--'] else args.arguments
@@ -1575,7 +1667,7 @@ def main(argv=None):
             raise ValueError('--resume requires --run-dir')
         result=run_job(job,env,run_dir=job.run_dir,resume=args.resume)
         print(json.dumps(result,ensure_ascii=False,indent=2))
-        return 0 if result['status']=='completed' else 3 if result['status']=='review_findings' else 2
+        return exit_code(result['status'])
     except (OSError, ValueError, KeyError) as exc:
         print(json.dumps({'status':'configuration_error','error':str(exc)},ensure_ascii=False),file=sys.stderr)
         return 2

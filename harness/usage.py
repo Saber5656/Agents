@@ -24,6 +24,7 @@ _STATUS_BUCKETS = {
     'completed': 'completed',
     'review_findings': 'completed',
     'review_incomplete': 'incomplete',
+    'worker_incomplete': 'incomplete',
     'timeout': 'failed',
     'interrupted': 'failed',
     'executable_missing': 'failed',

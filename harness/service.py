@@ -1899,7 +1899,8 @@ class ServiceStore:
             raise AuthError(
                 f"Charged operation blocked before execution: source={charge_source}; action={operation}",
                 hold=True, action=operation, source=charge_source)
-        blocked = ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CODEX_API_KEY",
+        blocked = ("OPENAI_API_KEY", "OPENAI_BASE_URL", "OPENAI_API_BASE", "AZURE_OPENAI_API_KEY",
+                   "AZURE_OPENAI_ENDPOINT", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_AUTH_TOKEN", "CODEX_API_KEY",
                    "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "AWS_BEARER_TOKEN_BEDROCK",
                    "ANTHROPIC_VERTEX_PROJECT_ID", "CLAUDE_CODE_USE_FOUNDRY", "ANTHROPIC_FOUNDRY_API_KEY")
         configured = next((key for key in blocked if env.get(key)), None)
@@ -1921,8 +1922,10 @@ def _codex_login_check(env, timeout=20):
         result = subprocess.run(["codex", "login", "status"], env=env, text=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
         text = (result.stdout + "\n" + result.stderr).lower()
-        return result.returncode == 0 and "chatgpt" in text and any(
-            marker in text for marker in ("logged in", "authenticated", "signed in"))
+        return (result.returncode == 0 and "chatgpt" in text
+                and any(marker in text for marker in ("logged in", "authenticated", "signed in"))
+                and not any(marker in text for marker in ("not logged", "not authenticated",
+                            "not signed", "logged out", "unauthenticated", "api key", "api_key", "apikey")))
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -1944,7 +1947,7 @@ def _provider_login_check(provider):
     return checks[provider]
 
 
-def _claude_login_check(env):
+def _claude_login_check(env, timeout=20):
     """Claude subscription check for the ordinary worker/review primary provider.
 
     A saved API key can also report ``loggedIn: true``; that is a
@@ -1956,7 +1959,7 @@ def _claude_login_check(env):
     """
     try:
         result = subprocess.run(["claude", "auth", "status", "--json"], env=env, text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout)
     except (OSError, subprocess.TimeoutExpired):
         return False
     if result.returncode != 0:
