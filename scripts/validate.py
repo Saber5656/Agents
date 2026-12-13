@@ -186,14 +186,21 @@ def main() -> int:
         except json.JSONDecodeError as error:
             report_error(writer, f"validation error: portfolio scanner emitted invalid JSON: {error}")
             return 2
-        audit = report.get("audit", {})
-        summary = report.get("summary", {})
-        metrics = summary.get("metrics", {})
+        if (not isinstance(report, dict)
+                or not isinstance(report.get("audit"), dict)
+                or not isinstance(report.get("summary"), dict)
+                or not isinstance(report["summary"].get("metrics"), dict)
+                or not isinstance(report.get("findings"), list)):
+            report_error(writer, "portfolio error: invalid report structure")
+            return 2
+        audit = report["audit"]
+        summary = report["summary"]
+        metrics = summary["metrics"]
         print(
             "portfolio: status={status} skills={skills} findings={findings} blockers={blockers} "
             "compliance={compliance} scope_digest={digest}".format(
                 status=audit.get("status", "missing"),
-                skills=metrics.get("skill_count", len(report.get("inventory", []))),
+                skills=metrics.get("skill_count", "unknown"),
                 findings=len(report.get("findings", [])),
                 blockers=metrics.get("blocker_count", "unknown"),
                 compliance=summary.get("compliance_status", "missing"),
@@ -203,9 +210,18 @@ def main() -> int:
         if result.returncode == 2 or audit.get("status") != "complete":
             report_error(writer, f"portfolio error: {audit.get('incomplete_reason', result.stderr.strip() or 'audit incomplete')}")
             return 2
-        if result.returncode not in (0, 1):
-            print(result.stderr, file=sys.stderr, end="")
-            return result.returncode
+        inventory = report.get("inventory")
+        if (not isinstance(inventory, list) or not inventory
+                or type(metrics.get("skill_count")) is not int
+                or metrics["skill_count"] != len(inventory)):
+            report_error(writer, "portfolio error: empty or inconsistent skill inventory")
+            return 2
+        if type(metrics.get("blocker_count")) is not int or metrics["blocker_count"] < 0:
+            report_error(writer, "portfolio error: invalid blocker count")
+            return 2
+        if result.returncode or summary.get("hard_gate_pass") is not True or metrics["blocker_count"] != 0:
+            report_error(writer, result.stderr.strip() or "portfolio error: skill audit did not pass")
+            return result.returncode or 1
     return tests.returncode or benchmark_code
 
 

@@ -9,7 +9,7 @@ python -m pip install -r requirements-dev.txt
 python scripts/validate.py
 ```
 
-`requirements-dev.txt` pins `pytest==9.0.3`. The CI workflow uses the same
+`requirements-dev.txt` pins `pytest==9.0.3`. Only a PR targeting `release` starts CI. The CI workflow uses the same
 entrypoint and checks that the checkout is exactly `$GITHUB_SHA` before running
 it. Official GitHub Actions are pinned to full commit SHAs.
 
@@ -46,4 +46,10 @@ The directory receives raw `pytest-output.txt`, `harness-benchmark.json`, scanne
 Existing files are never overwritten: a repeated name receives a numeric
 suffix such as `pytest-output.1.txt`.
 
-The repository contains deterministic unit and contract tests. Prompt eval JSON files document behavior scenarios and assertions, but this baseline does not fabricate model outputs or claim a model benchmark from metadata alone. The active workflow replaced the Saihai and flat-root contracts that were asserted by selected legacy compatibility cases. `skills/conftest.py` marks exactly those individual cases skipped with an explicit reason and successor path; `-rs` output is printed by the validator, while passing cases in the same modules remain active. Current behavior is covered by `skills/CURRENT-WORKFLOW.md` plus the delivery, runner, installation, and task tests under `tests/`. Publication hygiene tests remain active: safe example-key fixtures use narrow negations, while the tracked `skills/kanary` symlink is checked as a local-state boundary and is never traversed as public source.
+The validator fails for an empty or incomplete inventory, a nonzero scanner
+exit or a blocker. Wording signals remain advisory. Prompt scenarios are
+fixtures. Evaluation files alone do not establish model or product quality.
+Retired workflow tests have been removed with their obsolete entry points.
+The current delivery, installation, routing and publication hygiene tests
+exercise the maintained paths. Local-only symlinks are never traversed as
+public source. See [task and release checks](git-delivery.md).

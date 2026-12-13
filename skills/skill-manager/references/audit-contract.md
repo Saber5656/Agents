@@ -23,7 +23,9 @@ Profile resolution order:
 - duplicate active names exist in the same canonical source set.
 - invalid status/category/profile enum.
 - referenced local file, script, test, fixture, or eval input does not exist.
-- eval JSON is invalid, names another skill, or repeats IDs.
+- eval JSON is invalid, names another skill, or repeats IDs. Each case needs
+  an integer or nonempty text ID, a prompt and an observable outcome.
+  Supplied assertions or expectations are nonempty lists of nonblank strings.
 - read-only contract declares obvious write/mutation tools without an explained evidence-output boundary.
 - active contracts reference a removed/deprecated capability without migration evidence.
 - benchmark claims freshness without a matching evaluated contract digest.
@@ -50,7 +52,10 @@ Finding identity is `rule_id + canonical sorted skill IDs + normalized evidence 
 - present→absent: `improved`;
 - evidence cannot be compared: `unverified`.
 
-Initial audits use `report_only`. After an approved baseline, `new_blockers` may fail CI only for deterministic new blockers. Semantic candidates require an approved policy before becoming blocking.
+Standalone audits use `report_only` by default. With a baseline,
+`new_blockers` reports a nonzero status for new blockers. The Agents release
+validator also reads the full inventory and refuses any deterministic
+blocker, including pre-existing ones. Semantic candidates remain advisory.
 
 ## Retirement evidence
 
