@@ -7,16 +7,16 @@ disable-model-invocation: true
 user-invocable: true
 category: Security
 status: active
-updated: 2026-09-08
+updated: 2026-12-13
 ---
 # Security review
 
 Use `python -m harness.runner review` with `--role tech-security` for this
 security preset. A bounded `python3 -m harness delegate --kind review` can
 inspect a stated security question using the supplied brief. The named role
-file is loaded only by the role-based command. Choose the route that covers
-the request and reuse any matching review of unchanged evidence. Do not
-start an extra bot or reactivate a retired workflow.
+file is loaded only by the role-based command. On a Codex-only host add
+`--provider codex --codex-model gpt-6.2-sol` to that command. Reuse a
+matching review. Do not start an extra bot or a retired workflow.
 
 The provider receives a read-only surface. Do not edit files, execute mutation
 commands, change credentials/configuration, publish findings, or start extra

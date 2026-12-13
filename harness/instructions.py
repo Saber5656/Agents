@@ -23,19 +23,14 @@ class InstructionError(RuntimeError):
 def bootstrap():
     return '''## Agents shared workflow
 
-Communicate in clear English, even when the user writes in Japanese. Apply `$AGENTS_ROOT/policies/communication.md` to progress, questions, reports, handoffs and new titles. Preserve explicitly requested artifact languages and original evidence; do not add bilingual text unless requested. The native agent receiving the request is the lead and owns the goal, decisions and results. Use this app's own models and capabilities; Devin, Hermes and Cursor do not need to start Codex.
-
-At startup and resume, read the trusted local `~/.config/agents/environment.env` to resolve `AGENTS_ROOT`, `SKILLS_ROOT` and `AGENTS_VAULT_ROOT`. This points to the canonical `.env`. Do not display values or secrets. In a shell, `set -a; . "$HOME/.config/agents/environment.env"; set +a` explicitly passes them to that process.
-
-Read `$AGENTS_ROOT/COMMON-AGENTS.md`, `$SKILLS_ROOT/CURRENT-WORKFLOW.md` and the communication policy in full, then apply the target project's instructions and relevant policies/skills. Retired Saihai intake, fixed roles and approval gates remain retired. If shared files are unavailable, report what is missing rather than guessing replacements.
-
-When documentation and existing code disagree, follow established code conventions and report each inconsistency in the final reply. Check relevant code, tests and observed behavior; this concerns descriptive technical guidance, not permission to ignore explicit requirements, security rules, invariants or requested migrations. Existing code can have defects. Record evidence and disposition, fix task-relevant stale documentation and register unrelated mismatches locally.
-
-Before work, consult related records in the existing Vault. Save original requests, additions, references, alternatives, decision reasons, execution, validation, failures/recovery, changes and unresolved items progressively in `AGENTS_VAULT_ROOT`. Preserve full available user/assistant/tool visible records with an index. Exclude secrets and private analysis/thinking, and state unavailable or truncated history. Raw logs do not replace decision and handoff records. Link the record and actual verification state in the final reply.
-
-Complete agreed implementation, repairs, validation, review and commits autonomously. Normally delegate independent work and a separate review execution through the existing `python3 -m harness` to Claude sonnet/low. Only actual quota exhaustion triggers the automatic Codex Luna/low fallback. Keep the native lead and app capabilities. Record unavailable delegation paths and continue independent work. Preserve existing work and settings; handle extra charges, unauthorized publication, destructive operations and user authentication separately.
-
-These are model instructions, not OS enforcement. Verify shared files and Vault access separately in remote environments; local configuration is not automatically transferred.'''
+The native agent receiving the request is the lead. At startup or resume, load
+`~/.config/agents/environment.env` for `AGENTS_ROOT`, `SKILLS_ROOT` and
+`AGENTS_VAULT_ROOT`. Never print secrets or invent a Vault.
+Read `$AGENTS_ROOT/COMMON-AGENTS.md` and `$SKILLS_ROOT/CURRENT-WORKFLOW.md`
+in full, then the project instructions. Report unavailable files.
+Use English unless the user explicitly requests another language. See
+`$AGENTS_ROOT/policies/communication.md`. Compare guidance with existing code
+and report each inconsistency and its disposition.'''
 
 
 def merge_block(original, body):

@@ -30,8 +30,12 @@ from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from typing import Callable
 
 from .context import ContextError, RequirementLedger
+from .delegation import LEGACY_LUNA, SOL
 from .tasks import ConflictError, TaskStore
 from .service_review import decide_findings
+
+
+DEFAULT_WORKER_MODELS = {"codex": SOL, "claude": LEGACY_LUNA, "devin": "swe-2-medium"}
 
 
 class AuthError(RuntimeError):
@@ -765,11 +769,11 @@ class ServiceStore:
             rows = self._conn.execute("SELECT * FROM service_attempts WHERE job_id=? ORDER BY attempt_number", (job_id,))
             return [dict(row) for row in rows]
 
-    def enroll(self, task_id, workspace, prompt, context, *, provider="claude", model=None,
+    def enroll(self, task_id, workspace, prompt, context, *, provider="codex", model=None,
                effort="low", timeout=300.0, retry_base=30.0, retry_max=3600.0, resource="default"):
         if provider not in ("claude", "codex", "devin"):
             raise ValueError("provider must be 'claude', 'codex' or 'devin'")
-        model = model or ("swe-2-medium" if provider == "devin" else "gpt-5.6-luna")
+        model = model or DEFAULT_WORKER_MODELS[provider]
         if provider == "devin":
             from .devin import MODELS
             if model not in MODELS:
@@ -904,7 +908,7 @@ class ServiceStore:
 
     def enroll_selected(self, requirement_id, task_id, *, ledger, workspace,
                         repository, repository_path, branch, immutable_base,
-                        vault_reference, criteria, work_unit=None, provider="claude",
+                        vault_reference, criteria, work_unit=None, provider="codex",
                         model=None, effort="low", timeout=300.0, retry_base=30.0,
                         retry_max=3600.0, resource="default"):
         """Enroll one coordinator-selected requirement/task binding.
@@ -916,7 +920,7 @@ class ServiceStore:
         """
         if provider not in ("claude", "codex", "devin"):
             raise ValueError("provider must be 'claude', 'codex' or 'devin'")
-        model = model or ("swe-2-medium" if provider == "devin" else "gpt-5.6-luna")
+        model = model or DEFAULT_WORKER_MODELS[provider]
         if provider == "devin":
             from .devin import MODELS
             if model not in MODELS:
@@ -1516,7 +1520,8 @@ class ServiceStore:
                 return {"status": "needs_verification", "job_id": job_id,
                         "verification_error": str(exc)}
             if resumed is not None:
-                if resumed.get("status") in {"failed", "incomplete"}:
+                if (resumed.get("status") in {"failed", "incomplete"}
+                        and resumed.get("stage") != "push_unknown"):
                     sha = resumed.get("published_sha", "unknown")
                     diagnostic = (f"publication receipt {resumed.get('status')} for published SHA {sha}; "
                                   f"receipt generation {self._publication_receipt_path(job).name} requires repair")
@@ -1763,7 +1768,12 @@ class ServiceStore:
         if receipt.is_symlink() or not receipt.is_file():
             return None
         state = _read_json(receipt)
-        if state.get("status") not in {"pending", "failed", "incomplete", "published", "success"} or not state.get("published_sha"):
+        # Older receipts recorded the local fast-forward before attempting a push.
+        interrupted_push = (state.get("stage") in {"push_unknown", "main_synced"}
+                            and state.get("status") == "incomplete" and state.get("task_head"))
+        if not interrupted_push and (
+                state.get("status") not in {"pending", "failed", "incomplete", "published", "success"}
+                or not state.get("published_sha")):
             return None
         files = state.get("files") or proposal.get("files")
         base = state.get("base") or proposal.get("immutable_base")
@@ -1948,7 +1958,7 @@ def _provider_login_check(provider):
 
 
 def _claude_login_check(env, timeout=20):
-    """Claude subscription check for the ordinary worker/review primary provider.
+    """Subscription check for the Claude worker and verifier route.
 
     A saved API key can also report ``loggedIn: true``; that is a
     separately-billed route, not the Claude Pro/Max subscription this
@@ -2051,7 +2061,7 @@ def default_executor(spec):
     )
     # A caller without the newer "provider" field keeps the original,
     # single-provider Codex behavior; run_once always supplies it explicitly
-    # from the persisted job row (defaulting new enrollments to "claude").
+    # from the persisted job row.
     provider = spec.get("provider", "codex")
     if provider == "claude":
         # The persisted "model" column is the configured Codex model; when
@@ -2228,18 +2238,61 @@ def _bind_acceptance_ids(task, verdict):
     return result
 
 
-def default_verifier(spec):
-    """Use an actual read-only subscription turn for acceptance review.
+def _codex_acceptance_schema():
+    from .runner import REVIEW_SCHEMA
 
-    Claude sonnet/low is the primary reviewer, conserving the separate Codex
-    subscription; an explicit provider usage-limit status falls back once to
-    Codex gpt-5.6-luna/low, mirroring the worker's quota-only fallback. Any
-    other failure, including an authentication failure, stops immediately
-    and never triggers the fallback.
+    def object_schema(properties):
+        return {"type": "object", "additionalProperties": False,
+                "properties": properties, "required": list(properties)}
+
+    def nullable(schema):
+        return {"anyOf": [schema, {"type": "null"}]}
+
+    string = {"type": "string"}
+    boolean = {"type": "boolean"}
+    strings = {"type": "array", "items": string}
+    findings = REVIEW_SCHEMA["properties"]["findings"]
+    decision = object_schema({
+        "finding_id": string, "decision": {"type": "string", "enum": ["adopt", "reject", "separate"]},
+        "reason": string, "evidence": strings, "applied": boolean, "applied_evidence": strings,
+    })
+    return object_schema({
+        "acceptance": boolean,
+        "publication_readiness": boolean,
+        "publication": nullable(object_schema({
+            "commit": string, "mode": {"type": "string", "enum": ["direct_main", "pull_request"]},
+            "pr_number": nullable({"type": "integer"}),
+        })),
+        "publication_review": nullable(object_schema({
+            "status": string, "reviewed": boolean, "reviewed_head": string,
+            "reviewed_diff_digest": string, "findings": findings, "findings_complete": boolean,
+            "decisions": {"type": "array", "items": decision},
+        })),
+        "evidence": string,
+        "findings": findings,
+        "criteria": {"type": "array", "items": object_schema({
+            "criterion_id": string, "criterion": string, "verified": boolean, "evidence": string,
+        })},
+        "evidence_links": strings,
+    })
+
+
+def default_verifier(spec):
+    """Run an independent read-only review using the stored worker route.
+
+    Codex uses Sol/low. Claude and Devin jobs retain Claude sonnet/low
+    review with a Codex fallback on Claude quota exhaustion.
     """
     task = spec["task"]
     env = load_agents_env(Path(spec["agents_root"]) / ".env")
-    ServiceStore.auth_guard(env, login_check=_claude_login_check)
+    worker_provider = spec["job"].get("provider") or "codex"
+    if worker_provider == "codex":
+        providers = (("codex", SOL),)
+    elif worker_provider in ("claude", "devin"):
+        ServiceStore.auth_guard(env, login_check=_claude_login_check)
+        providers = (("claude", "sonnet"), ("codex", LEGACY_LUNA))
+    else:
+        raise ValueError("Unknown provider: " + str(worker_provider))
     phase = "pre_publication" if spec.get("publication_snapshot") is not None else "final_acceptance"
     phase_instructions = (
         "Review only source readiness for host publication now. An uncommitted diff, pending CI, "
@@ -2261,12 +2314,16 @@ def default_verifier(spec):
             " The previous review output contained an invalid criterion_id. Re-read the current "
             "acceptance_catalog and emit its ids exactly; do not copy an id from the previous output."
         )
-    prompt = json.dumps({
+    inputs = {
         "phase": phase,
         "acceptance_catalog": _acceptance_catalog(task),
         "phase_instructions": phase_instructions,
-        "task": task,
-        "job": spec["job"],
+        "task": {key: task[key] for key in
+                 ("id", "purpose", "repository", "expected_result", "evidence_links")
+                 if key in task},
+        "job": {key: spec["job"][key] for key in
+                ("id", "workspace", "run_dir", "attempt_run_dir", "attempts_count", "updates")
+                if key in spec["job"]},
         "publication_snapshot": spec.get("publication_snapshot"),
         "publication_readback": spec.get("publication_readback"),
         "instructions": (
@@ -2285,8 +2342,20 @@ def default_verifier(spec):
             "When no findings exist, return findings:[] and publication_review.findings:[] with decisions:[]; "
             "when findings exist, return exactly one explicit adopt/reject/separate decision for every finding."
         ),
-    }, ensure_ascii=False)
-    from .runner import build_command, execute, classify, save
+    }
+    from .runner import build_command, execute, classify, save, redact
+
+    def contains_secret(value):
+        if isinstance(value, dict):
+            return any(contains_secret(k) or contains_secret(v) for k, v in value.items())
+        if isinstance(value, (list, tuple)):
+            return any(contains_secret(v) for v in value)
+        return isinstance(value, str) and redact(value, env) != value
+
+    # JSON escapes quotes, backslashes and newlines within credential values.
+    prompt = json.dumps(inputs, ensure_ascii=False)
+    if contains_secret(inputs) or redact(prompt, env) != prompt:
+        raise ValueError("Known secret in verification input. Remove it before dispatch.")
     import uuid
     record = Path(spec.get("verification_record_dir") or
                   (Path(spec["job"]["run_dir"]) / ("verification-" + uuid.uuid4().hex)))
@@ -2294,24 +2363,26 @@ def default_verifier(spec):
     if spec.get("verification_input_digest"):
         save(record / "input-digest.json", {"digest": spec["verification_input_digest"]}, env)
     save(record / "prompt.json", prompt, env)
-    providers = (("claude", "sonnet"), ("codex", "gpt-5.6-luna"))
     total_budget = min(float(spec["job"].get("timeout", 300)), 300)
     deadline = time.monotonic() + total_budget
     parsed = None
     used_provider = used_model = None
+    # A retry with unchanged evidence reuses this directory. Keep terminal
+    # events and usage from previous turns out of the new process stream.
+    first_number = 1 + max((int(path.name.split("-", 1)[0]) for path in record.glob("*-*")
+                            if re.match(r"^\d+-(?:codex|claude)-", path.name)), default=-1)
     for index, (provider, model) in enumerate(providers):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise AuthError(f"verification agent did not complete successfully: timeout; "
                             f"preserved records: {record}")
         if provider == "codex":
-            # The fallback route is a separate subscription; verify it before
-            # spending any of its inference, mirroring the worker's guard.
+            # Verify the Codex subscription within the shared time budget.
             ServiceStore.auth_guard(env, login_check=lambda actual: _codex_login_check(actual, min(20, remaining)))
             remaining = deadline - time.monotonic()
             if remaining <= 0:
-                raise AuthError(f'verification timeout during fallback authentication; preserved records: {record}')
-        argv = build_command(provider, "review", model, "low", output_schema={
+                raise AuthError(f'verification timeout during Codex authentication; preserved records: {record}')
+        claude_schema = {
             'type': 'object', 'properties': {
                 'acceptance': {'type': 'boolean'},
                 'publication_readiness': {'type': 'boolean'},
@@ -2325,17 +2396,27 @@ def default_verifier(spec):
                 }, 'required': ['criterion_id', 'verified', 'evidence']}},
                 'evidence_links': {'type': 'array', 'items': {'type': 'string'}},
             }, 'required': ['acceptance', 'findings', 'criteria', 'evidence_links'],
-        })
+        }
+        argv = build_command(provider, "review", model, "low",
+                             output_schema=claude_schema if provider == "claude" else None)
+        attempt_prompt = prompt
         if provider == "codex":
-            # Extra hardening beyond the shared build: an acceptance verifier
-            # never needs live network access.
-            insert_at = argv.index("-")
-            argv[insert_at:insert_at] = ["-c", 'web_search="disabled"']
-        stem = f"{index}-{provider}"
+            schema_path = record / "codex-schema.json"
+            save(schema_path, _codex_acceptance_schema(), env)
+            argv[-1:-1] = ["--output-schema", str(schema_path), "-c", 'web_search="disabled"']
+            codex_prompt = json.loads(prompt)
+            codex_prompt["instructions"] += (
+                " Use null for publication and publication_review when inapplicable, and for pr_number "
+                "on direct main. Use the schema's severity, file, issue and evidence fields for findings."
+            )
+            attempt_prompt = json.dumps(codex_prompt, ensure_ascii=False)
+        stem = f"{first_number + index}-{provider}"
+        if attempt_prompt != prompt:
+            save(record / f"{stem}-prompt.json", attempt_prompt, env)
         save(record / f"{stem}-command.json", {"argv": argv, "model": model, "effort": "low"}, env)
         started_at = datetime.now(timezone.utc).isoformat()
         started = time.perf_counter()
-        result = execute(argv, env, spec["job"]["workspace"], prompt, remaining,
+        result = execute(argv, env, spec["job"]["workspace"], attempt_prompt, remaining,
                          stdout_path=record / f"{stem}-stdout.jsonl",
                          stderr_path=record / f"{stem}-stderr.txt",
                          state_path=record / f"{stem}-process-state.json", redaction_env=env)
@@ -2347,7 +2428,7 @@ def default_verifier(spec):
               'provider_status': parsed.status, 'provider': provider,
               'requested_model': model, 'actual_model': parsed.actual_model,
               'usage': parsed.usage, 'usage_info': parsed.usage_info,
-              'prompt_bytes': len(prompt.encode()), 'started_at': started_at,
+              'prompt_bytes': len(attempt_prompt.encode()), 'started_at': started_at,
               'finished_at': datetime.now(timezone.utc).isoformat(),
               'elapsed_seconds': time.perf_counter() - started}, env)
         if result.output_pending:
@@ -2482,8 +2563,7 @@ class Launchd:
         vault_root = self.vault_root or (Path(os.environ["AGENTS_VAULT_ROOT"]).resolve() if os.environ.get("AGENTS_VAULT_ROOT") else None)
         if vault_root:
             environment["AGENTS_VAULT_ROOT"] = str(vault_root)
-        # The worker/verifier default to Claude with a Codex quota fallback,
-        # so launchd's minimal PATH must be able to discover both binaries.
+        # Include each supported worker CLI on launchd's minimal PATH.
         directories = []
         for name in ("claude", "codex", "devin"):
             found = shutil.which(name)
@@ -2551,7 +2631,7 @@ class Launchd:
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Durable App-independent Agents service")
     parser.add_argument("--db", default=None); sub = parser.add_subparsers(dest="command", required=True)
-    en = sub.add_parser("enroll"); en.add_argument("--task", required=True); en.add_argument("--workspace", required=True); prompt_group = en.add_mutually_exclusive_group(required=True); prompt_group.add_argument("--prompt"); prompt_group.add_argument("--prompt-file"); en.add_argument("--context", required=True); en.add_argument("--provider", choices=("claude", "codex", "devin"), default="claude"); en.add_argument("--model", default=None); en.add_argument("--effort", default="low"); en.add_argument("--timeout", type=float, default=300); en.add_argument("--json", action="store_true")
+    en = sub.add_parser("enroll"); en.add_argument("--task", required=True); en.add_argument("--workspace", required=True); prompt_group = en.add_mutually_exclusive_group(required=True); prompt_group.add_argument("--prompt"); prompt_group.add_argument("--prompt-file"); en.add_argument("--context", required=True); en.add_argument("--provider", choices=("claude", "codex", "devin"), default="codex"); en.add_argument("--model", default=None); en.add_argument("--effort", default="low"); en.add_argument("--timeout", type=float, default=300); en.add_argument("--json", action="store_true")
     selected = sub.add_parser("enroll-selected", help="enroll one explicitly selected RequirementLedger task")
     selected.add_argument("--ledger", required=True, help="existing RequirementLedger JSON record")
     selected.add_argument("--requirement", required=True); selected.add_argument("--task", required=True)
@@ -2559,7 +2639,7 @@ def main(argv=None):
     selected.add_argument("--repository-path", required=True); selected.add_argument("--branch", required=True)
     selected.add_argument("--immutable-base", required=True); selected.add_argument("--vault-reference", required=True)
     selected.add_argument("--criteria", nargs="+", action="append", required=True)
-    selected.add_argument("--work-unit"); selected.add_argument("--provider", choices=("claude", "codex", "devin"), default="claude")
+    selected.add_argument("--work-unit"); selected.add_argument("--provider", choices=("claude", "codex", "devin"), default="codex")
     selected.add_argument("--model", default=None)
     selected.add_argument("--effort", default="low"); selected.add_argument("--timeout", type=float, default=300)
     selected.add_argument("--json", action="store_true")

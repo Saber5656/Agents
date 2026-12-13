@@ -142,6 +142,28 @@ class PortfolioScannerTests(unittest.TestCase):
             rules = {item["rule_id"] for item in MODULE.scan(root, "audit-1", "repo_native")["findings"]}
             self.assertTrue({"invalid_category", "missing_eval_fixture"} <= rules)
 
+    def test_portable_skills_without_optional_status_still_collide(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("alpha", "beta"):
+                self.make_skill(root, name, name="shared", evals=False)
+                path = root / name / "SKILL.md"
+                path.write_text(path.read_text().replace("status: active\n", ""))
+            report = MODULE.scan(root, "audit", "upstream_compatible")
+            self.assertIn("duplicate_skill_name", [f["rule_id"] for f in report["findings"]])
+            self.assertFalse(report["summary"]["hard_gate_pass"])
+
+    def test_empty_evaluation_files_cannot_inflate_behavior_coverage(self):
+        for data in ([], {}, {"evals": []}, {"evals": [{}]}):
+            with self.subTest(data=data), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self.make_skill(root, "alpha")
+                (root / "alpha/evals/evals.json").write_text(json.dumps(data))
+                report = MODULE.scan(root, "audit", "repo_native")
+                self.assertEqual("invalid", report["inventory"][0]["eval_status"])
+                self.assertEqual(0, report["summary"]["metrics"]["eval_coverage_rate"])
+                self.assertFalse(report["summary"]["hard_gate_pass"])
+
     def test_deprecated_duplicate_name_is_not_active_name_blocker(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -376,6 +398,22 @@ class PortfolioScannerTests(unittest.TestCase):
             self.assertEqual(1, len(escaped))
             self.assertFalse(any(item["rule_id"] == "broken_local_reference" and "Missing.md" in item["evidence"] for item in findings))
 
+    def test_eval_coverage_requires_usable_id_and_outcomes(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            self.make_skill(root, "alpha")
+            path = root / "alpha/evals/evals.json"
+            for broken in ({"id": ""}, {"id": False}, {"id": ["text"]},
+                           {"assertions": [" "]}, {"expectations": [False]},
+                           {"expected_output": "   "}, {"expected_output": 1},
+                           {"expectations": "pass"}):
+                with self.subTest(case=broken):
+                    case = {"id": 1, "prompt": "task", "expected_output": "outcome"} | broken
+                    path.write_text(json.dumps({"evals": [case]}))
+                    report = MODULE.scan(root, "audit-1", "repo_native")
+                    self.assertEqual(report["inventory"][0]["eval_status"], "invalid")
+                    self.assertTrue(any(f["rule_id"] == "invalid_eval_schema" for f in report["findings"]))
+
     def test_list_allowed_tools_and_invalid_eval_shape(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -388,6 +426,25 @@ class PortfolioScannerTests(unittest.TestCase):
             rules = {item["rule_id"] for item in report["findings"]}
             self.assertTrue({"read_only_tool_mismatch", "invalid_eval_schema"} <= rules)
             self.assertEqual("invalid", report["inventory"][0]["eval_status"])
+
+    def test_read_only_means_the_whole_skill_not_a_mode_or_repository_setting(self):
+        for description, body, expected in [
+            ("Audit a repository", "## Read-Only Local Inventory\nThen edit.", False),
+            ("Proposal is read-only. Apply edits files.", "", False),
+            ("Manage repository settings", "Use a read-only token.", False),
+            ("Audit and edit", "```text\nRead-only audit.\n```", False),
+            ("Read-only repository audit", "", True),
+            ("Report on a directory", "This skill is read only.", True),
+        ]:
+            with self.subTest(description=description), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                self.make_skill(root, "alpha")
+                skill = root / "alpha/SKILL.md"
+                text = skill.read_text().replace("Read, Grep", "Read, Write")
+                skill.write_text(text.replace("Test skill", description) + body + "\n")
+                report = MODULE.scan(root, "audit-1", "repo_native")
+                rules = {item["rule_id"] for item in report["findings"]}
+                self.assertEqual("read_only_tool_mismatch" in rules, expected)
 
     def test_identical_findings_are_deduplicated(self):
         with tempfile.TemporaryDirectory() as temp:

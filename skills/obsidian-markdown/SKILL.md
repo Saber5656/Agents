@@ -3,7 +3,7 @@ name: obsidian-markdown
 description: Create and edit Obsidian Flavored Markdown with wikilinks, embeds, callouts, properties, and other Obsidian-specific syntax. Use when working with .md files in Obsidian, or when the user mentions wikilinks, callouts, frontmatter, tags, embeds, or Obsidian notes.
 category: Obsidian
 created: 2025-01-01
-updated: 2026-03-26
+updated: 2026-12-13
 status: active
 purpose: ObsidianフレーバーのMarkdownを作成・編集
 user-invocable: true
@@ -11,66 +11,12 @@ user-invocable: true
 
 # Obsidian Flavored Markdown Skill
 
-This skill enables skills-compatible agents to create and edit valid Obsidian Flavored Markdown, including all Obsidian-specific syntax extensions.
+Use this guide for Obsidian-specific syntax. Preserve existing block IDs, aliases, property types and links from other notes. Check the rendered result or flag anything verified only as text.
 
 ## Vault safety
 
 - Do not modify or delete files under `.obsidian/` unless the user explicitly asks to work on Obsidian configuration
 - When editing notes in a vault, preserve the existing formatting and conventions unless the user asks for a format change
-
-## Overview
-
-Obsidian uses a combination of Markdown flavors:
-- [CommonMark](https://commonmark.org/)
-- [GitHub Flavored Markdown](https://github.github.com/gfm/)
-- [LaTeX](https://www.latex-project.org/) for math
-- Obsidian-specific extensions (wikilinks, callouts, embeds, etc.)
-
-## Basic Formatting
-
-### Paragraphs and Line Breaks
-
-```markdown
-This is a paragraph.
-
-This is another paragraph (blank line between creates separate paragraphs).
-
-For a line break within a paragraph, add two spaces at the end
-or use Shift+Enter.
-```
-
-### Headings
-
-```markdown
-# Heading 1
-## Heading 2
-### Heading 3
-#### Heading 4
-##### Heading 5
-###### Heading 6
-```
-
-### Text Formatting
-
-| Style | Syntax | Example | Output |
-|-------|--------|---------|--------|
-| Bold | `**text**` or `__text__` | `**Bold**` | **Bold** |
-| Italic | `*text*` or `_text_` | `*Italic*` | *Italic* |
-| Bold + Italic | `***text***` | `***Both***` | ***Both*** |
-| Strikethrough | `~~text~~` | `~~Striked~~` | ~~Striked~~ |
-| Highlight | `==text==` | `==Highlighted==` | ==Highlighted== |
-| Inline code | `` `code` `` | `` `code` `` | `code` |
-
-### Escaping Formatting
-
-Use backslash to escape special characters:
-```markdown
-\*This won't be italic\*
-\#This won't be a heading
-1\. This won't be a list item
-```
-
-Common characters to escape: `\*`, `\_`, `\#`, `` \` ``, `\|`, `\~`
 
 ## Internal Links (Wikilinks)
 
@@ -251,115 +197,6 @@ tag:#project status:done
 }
 ```
 
-## Lists
-
-### Unordered Lists
-
-```markdown
-- Item 1
-- Item 2
-  - Nested item
-  - Another nested
-- Item 3
-
-* Also works with asterisks
-+ Or plus signs
-```
-
-### Ordered Lists
-
-```markdown
-1. First item
-2. Second item
-   1. Nested numbered
-   2. Another nested
-3. Third item
-
-1) Alternative syntax
-2) With parentheses
-```
-
-### Task Lists
-
-```markdown
-- [ ] Incomplete task
-- [x] Completed task
-- [ ] Task with sub-tasks
-  - [ ] Subtask 1
-  - [x] Subtask 2
-```
-
-## Quotes
-
-```markdown
-> This is a blockquote.
-> It can span multiple lines.
->
-> And include multiple paragraphs.
->
-> > Nested quotes work too.
-```
-
-## Code
-
-### Inline Code
-
-```markdown
-Use `backticks` for inline code.
-Use double backticks for ``code with a ` backtick inside``.
-```
-
-### Code Blocks
-
-````markdown
-```
-Plain code block
-```
-
-```javascript
-// Syntax highlighted code block
-function hello() {
-  console.log("Hello, world!");
-}
-```
-
-```python
-# Python example
-def greet(name):
-    print(f"Hello, {name}!")
-```
-````
-
-### Nesting Code Blocks
-
-Use more backticks or tildes for the outer block:
-
-`````markdown
-````markdown
-Here's how to create a code block:
-```js
-console.log("Hello")
-```
-````
-`````
-
-## Tables
-
-```markdown
-| Header 1 | Header 2 | Header 3 |
-|----------|----------|----------|
-| Cell 1   | Cell 2   | Cell 3   |
-| Cell 4   | Cell 5   | Cell 6   |
-```
-
-### Alignment
-
-```markdown
-| Left     | Center   | Right    |
-|:---------|:--------:|---------:|
-| Left     | Center   | Right    |
-```
-
 ### Using Pipes in Tables
 
 Escape pipes with backslash:
@@ -367,37 +204,6 @@ Escape pipes with backslash:
 | Column 1 | Column 2 |
 |----------|----------|
 | [[Link\|Display]] | ![[Image\|100]] |
-```
-
-## Math (LaTeX)
-
-### Inline Math
-
-```markdown
-This is inline math: $e^{i\pi} + 1 = 0$
-```
-
-### Block Math
-
-```markdown
-$$
-\begin{vmatrix}
-a & b \\
-c & d
-\end{vmatrix} = ad - bc
-$$
-```
-
-### Common Math Syntax
-
-```markdown
-$x^2$              Superscript
-$x_i$              Subscript
-$\frac{a}{b}$      Fraction
-$\sqrt{x}$         Square root
-$\sum_{i=1}^{n}$   Summation
-$\int_a^b$         Integral
-$\alpha, \beta$    Greek letters
 ```
 
 ## Diagrams (Mermaid)
@@ -435,20 +241,6 @@ graph TD
 ```
 ````
 
-## Footnotes
-
-```markdown
-This sentence has a footnote[^1].
-
-[^1]: This is the footnote content.
-
-You can also use named footnotes[^note].
-
-[^note]: Named footnotes still appear as numbers.
-
-Inline footnotes are also supported.^[This is an inline footnote.]
-```
-
 ## Comments
 
 ```markdown
@@ -458,16 +250,6 @@ This is visible %%but this is hidden%% text.
 This entire block is hidden.
 It won't appear in reading view.
 %%
-```
-
-## Horizontal Rules
-
-```markdown
----
-***
-___
-- - -
-* * *
 ```
 
 ## Properties (Frontmatter)
@@ -533,92 +315,6 @@ Tags can contain:
 - Underscores `_`
 - Hyphens `-`
 - Forward slashes `/` (for nesting)
-
-## HTML Content
-
-Obsidian supports HTML within Markdown:
-
-```markdown
-<div class="custom-container">
-  <span style="color: red;">Colored text</span>
-</div>
-
-<details>
-  <summary>Click to expand</summary>
-  Hidden content here.
-</details>
-
-<kbd>Ctrl</kbd> + <kbd>C</kbd>
-```
-
-## Complete Example
-
-````markdown
----
-title: Project Alpha
-date: 2024-01-15
-tags:
-  - project
-  - active
-status: in-progress
-priority: high
----
-
-# Project Alpha
-
-## Overview
-
-This project aims to [[improve workflow]] using modern techniques.
-
-> [!important] Key Deadline
-> The first milestone is due on ==January 30th==.
-
-## Tasks
-
-- [x] Initial planning
-- [x] Resource allocation
-- [ ] Development phase
-  - [ ] Backend implementation
-  - [ ] Frontend design
-- [ ] Testing
-- [ ] Deployment
-
-## Technical Notes
-
-The main algorithm uses the formula $O(n \log n)$ for sorting.
-
-```python
-def process_data(items):
-    return sorted(items, key=lambda x: x.priority)
-```
-
-## Architecture
-
-```mermaid
-graph LR
-    A[Input] --> B[Process]
-    B --> C[Output]
-    B --> D[Cache]
-```
-
-## Related Documents
-
-- ![[Meeting Notes 2024-01-10#Decisions]]
-- [[Budget Allocation|Budget]]
-- [[Team Members]]
-
-## References
-
-For more details, see the official documentation[^1].
-
-[^1]: https://example.com/docs
-
-%%
-Internal notes:
-- Review with team on Friday
-- Consider alternative approaches
-%%
-````
 
 ## References
 

@@ -99,9 +99,9 @@ Keep expiration short. Select only the target repository.
 scripts/audit-gh-repo.sh OWNER/REPO
 ```
 
-## Example: Ruleset Dry-run Payload
+## Example: Apply a reviewed PR-to-main payload
 
-Use `templates/main-ruleset-solo.json` as a starting point. Replace `OWNER/REPO` only in the endpoint, not in the JSON.
+This command writes to GitHub. Use `templates/main-ruleset-solo.json` only for a project requiring PRs to main. Replace `OWNER/REPO` only in the endpoint, not in the JSON.
 
 ```bash
 gh api \
@@ -114,7 +114,12 @@ Do not run this until the user approves the dry-run manifest.
 
 ## Example: Default Branch Ruleset Script
 
-Prefer the bundled helper when creating or updating the standard solo OSS default-branch ruleset.
+Use the generated default and the template above only for projects requiring
+task PRs to the default branch. They would block direct updates to main.
+For the two-branch policy use the separate targets in `docs/git-delivery.md`.
+Pass each reviewed file with `--payload-in` during both preview and apply.
+Give each change its own private context file. Never send the generated
+default to a direct-main repository.
 
 Dry-run (use the intended executor with the user-managed credential already configured):
 

@@ -284,6 +284,25 @@ def finding(rule: str, severity: str, skill: str | list[str], evidence: str, imp
     }
 
 
+def usable_eval(item: Any) -> bool:
+    def text(value: Any) -> bool:
+        return isinstance(value, str) and bool(value.strip())
+
+    if not isinstance(item, dict) or not text(item.get("prompt")):
+        return False
+    identifier = item.get("id")
+    if type(identifier) is not int and not text(identifier):
+        return False
+    if "expected_output" in item and not text(item["expected_output"]):
+        return False
+    for key in ("expectations", "assertions"):
+        if key in item:
+            values = item[key]
+            if not isinstance(values, list) or not values or not all(map(text, values)):
+                return False
+    return any(key in item for key in ("expected_output", "expectations", "assertions"))
+
+
 def scan(root: Path, audit_id: str, profile: str, include: list[str] | None = None,
          exclude: list[str] | None = None, profiles: dict[str, str] | None = None,
          revision_sha: str | None = None) -> dict[str, Any]:
@@ -324,7 +343,7 @@ def scan(root: Path, audit_id: str, profile: str, include: list[str] | None = No
             findings.append(finding("invalid_status", "high", directory.name, f"status={metadata.get('status')}", "Lifecycle state is not machine-readable."))
         if skill_profile == "repo_native" and metadata.get("category") and metadata.get("category") not in VALID_CATEGORY:
             findings.append(finding("invalid_category", "high", directory.name, f"category={metadata.get('category')}", "Repository category is outside the approved taxonomy."))
-        if metadata.get("status") == "active":
+        if metadata.get("status", "active") == "active":
             names.setdefault(skill_id, []).append(directory.name)
         if len(text.splitlines()) > 500:
             findings.append(finding("skill_md_too_large", "medium", directory.name, f"lines={len(text.splitlines())}", "Progressive disclosure is weakened."))
@@ -355,11 +374,13 @@ def scan(root: Path, audit_id: str, profile: str, include: list[str] | None = No
         if eval_path.exists():
             try:
                 payload = json.loads(eval_path.read_text(encoding="utf-8"))
-                evals = payload.get("evals", [])
-                if not isinstance(evals, list) or not all(isinstance(item, dict) for item in evals):
+                evals = payload.get("evals") if isinstance(payload, dict) else None
+                if not (isinstance(evals, list) and evals and all(map(usable_eval, evals))):
                     eval_status = "invalid"
-                    findings.append(finding("invalid_eval_schema", "blocker", directory.name, "evals must be an array of objects", "Behavior evaluation coverage cannot be trusted."))
-                    evals = []
+                    findings.append(finding("invalid_eval_schema", "blocker", directory.name,
+                                            "Expected nonempty cases with IDs, prompts and observable outcomes",
+                                            "Behavior evaluation coverage cannot be trusted."))
+                    payload, evals = {}, []
                 ids = [item.get("id") for item in evals if isinstance(item, dict)]
                 eval_count = len(evals)
                 assertion_count = sum(bool(item.get("expectations") or item.get("assertions")) for item in evals if isinstance(item, dict))
@@ -407,7 +428,13 @@ def scan(root: Path, audit_id: str, profile: str, include: list[str] | None = No
 
         tools = metadata.get("allowed-tools", "")
         tool_names = set(tools) if isinstance(tools, list) else {token.strip() for token in str(tools).split(",") if token.strip()}
-        read_only_claim = "read-only" in text.lower() or "read only" in text.lower()
+        # Restrict this advisory signal to declarations about the whole skill.
+        declaration = r"^(?:this skill is )?read[ -]only\b"
+        read_only_claim = any(
+            re.search(declaration, value, re.IGNORECASE | re.MULTILINE)
+            for value in (str(metadata.get("description", "")),
+                          str(metadata.get("purpose", "")), instruction_text.split("\n---", 1)[-1])
+        )
         if read_only_claim and tool_names.intersection({"Write", "Edit"}):
             findings.append(finding("read_only_tool_mismatch", "medium", directory.name, f"allowed-tools={tools}", "A wording-based signal suggests the declared tools may exceed the mutation boundary; this is a review candidate, not a compliance verdict.", "probable"))
 

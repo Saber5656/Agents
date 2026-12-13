@@ -9,6 +9,10 @@ import subprocess
 from .runner import redact
 
 
+AGENTS_REPO = 'Saber5656/Agents'
+RELEASE_CHECKS = {'release-source', 'tests', 'dashboard'}
+
+
 class DeliveryError(ValueError):
     pass
 
@@ -46,19 +50,52 @@ def public_git_changes(repo, base, head, env=None):
     """Validate the complete unpublished commit messages and diff before export.
 
     This is deliberately a read-only check.  It binds both revisions to full
-    commit IDs and scans the bytes that would be exposed, including commit
-    messages that are not present in the rendered patch.
+    commit IDs. Inspect newly published text, including intermediate commits
+    and messages. Encoded binary contents need a separate artifact review.
     """
     repo = Path(repo).resolve()
     oid(base); oid(head)
     git(repo, 'cat-file', '-e', base + '^{commit}')
     git(repo, 'cat-file', '-e', head + '^{commit}')
-    history = git(repo, 'log', '--format=%H%n%B', '--patch', '--binary',
-                  '--diff-merges=first-parent', base + '..' + head, '--')
-    diff = git(repo, 'diff', '--no-ext-diff', '--binary', base + '..' + head, '--')
-    public_text(history, env)
-    public_text(diff, env)
-    return history + ('\n' if history and diff else '') + diff
+    revisions = base + '..' + head
+    # Check commit bodies separately. A message starting with "-" is not a deletion.
+    messages = git(repo, 'log', '--format=%H%n%B', revisions, '--')
+    public_text(messages, env)
+    flags = ('--no-ext-diff', '--no-textconv', '--no-color', '--binary',
+             '--no-renames', '--diff-filter=d',
+             '--unified=0', '--output-indicator-old=-', '--output-indicator-new=+')
+    patches = git(repo, 'log', '--format=', '--patch', '--diff-merges=first-parent',
+                  *flags, revisions, '--')
+    diff = git(repo, 'diff', *flags, revisions, '--')
+    # Removed and unchanged lines already exist at the destination. Keep the
+    # additions of *every* commit, even if another outgoing commit deletes them.
+    selected = [messages]
+    for patch in (patches, diff):
+        added = '\n'.join(line for line in patch.split('\n') if not line.startswith('-'))
+        public_text(added, env)
+        selected.append(added)
+    return '\n'.join(selected)
+
+
+def static_checks(repo, base, head):
+    """Inspect the selected tree, never import or run the changed code."""
+    oid(base)
+    oid(head)
+    git(repo, '--no-replace-objects', 'merge-base', '--is-ancestor', base, head)
+    git(repo, 'diff', '--check', base, head, '--')
+    changed = subprocess.check_output(
+        ['git', 'diff', '--name-only', '-z', '--diff-filter=ACMRT', base, head, '--', '*.py', '*.json'],
+        cwd=repo, timeout=60)
+    for name in map(os.fsdecode, filter(None, changed.split(b'\0'))):
+        try:
+            content = subprocess.check_output(['git', 'cat-file', 'blob', f'{head}:{name}'],
+                                              cwd=repo, timeout=60)
+            if name.endswith('.py'):
+                compile(content, name, 'exec', dont_inherit=True)
+            else:
+                json.loads(content)
+        except (SyntaxError, ValueError, subprocess.SubprocessError) as exc:
+            raise DeliveryError(f'Static check failed for {name}: {exc}') from exc
 
 
 def prepare_worktree(repo,path,branch,base):
@@ -68,7 +105,7 @@ def prepare_worktree(repo,path,branch,base):
         git(repo,'cat-file','-e',base+'^{commit}')
     except DeliveryError as exc:
         raise DeliveryError('Selected immutable base is unavailable') from exc
-    if branch in ('main','master') or branch.startswith('-'):
+    if branch in ('main','master','release') or branch.startswith('-'):
         raise DeliveryError('Select a task branch')
     git(repo,'check-ref-format','--branch',branch)
     if path.exists():
@@ -100,7 +137,7 @@ def prepare_worktree(repo,path,branch,base):
 
 
 def verify_remote(repo,expected):
-    urls=[git(repo,'remote','get-url','origin'),git(repo,'remote','get-url','--push','origin')]
+    urls=[git(repo,'remote','get-url','origin'),git(repo,'remote','get-url','--push','--all','origin')]
     if urls!=[expected,expected]:raise DeliveryError('Remote destination changed')
 
 
@@ -164,7 +201,21 @@ def _check_successful(check):
     return state is not None and str(state).upper() == 'SUCCESS' and status is None
 
 
-def merge_ready(state,head,base,required,threads):
+def _confirmed_skip(check, runs, head):
+    # gh pr view returns upper-case enums, the check-runs API lower-case.
+    name = check.get('name')
+    if not isinstance(name, str) or not name.strip():
+        return False
+    matches = [run for run in runs if run.get('name') == name]
+    if len(matches) != 1 or matches[0].get('head_sha') != head:
+        return False
+    return all(str(row.get('status')).upper() == 'COMPLETED'
+               and str(row.get('conclusion')).upper() == 'SKIPPED'
+               and row.get('state') is None and row.get('context') is None
+               for row in (check, matches[0]))
+
+
+def merge_ready(state,head,base,required,threads,*,promotion=False):
     if required is None:raise DeliveryError('Required check discovery unavailable')
     if state['headRefOid']!=head or state['baseRefOid']!=base:
         raise DeliveryError('PR head/base changed since validation')
@@ -174,8 +225,10 @@ def merge_ready(state,head,base,required,threads):
     if any(not r.get('isResolved') and not r.get('isOutdated') for r in threads):
         raise DeliveryError('Unresolved current review findings')
     checks=state.get('statusCheckRollup') or []
+    required_names=set()
     for requirement in required:
         name=requirement if isinstance(requirement,str) else requirement['context']
+        required_names.add(name)
         app_id=None if isinstance(requirement,str) else requirement.get('app_id')
         if app_id not in (None,-1):
             matches=[c for c in state.get('checkRuns',[]) if c.get('name')==name
@@ -186,10 +239,15 @@ def merge_ready(state,head,base,required,threads):
         for check in matches:
             if not _check_successful(check):
                 raise DeliveryError('Required check not successful: '+name)
-    # A reported failed/pending check is not silently ignored even if unprotected.
+    # Optional reviewers may deliberately skip a non-default target. Required
+    # checks still need a real success, including every same-name observation.
     for check in checks:
-        if not _check_successful(check):
-            raise DeliveryError('Observed check not successful')
+        if _check_successful(check):
+            continue
+        if (promotion and check.get('name') not in required_names
+                and _confirmed_skip(check, state.get('checkRuns', []), head)):
+            continue
+        raise DeliveryError('Observed check not successful')
 
 
 def issue_body(task_id,outcome,acceptance):
@@ -208,7 +266,7 @@ class GitHub:
 
     def pr(self,number):
         return json.loads(command(['gh','pr','view',str(number),'--repo',self.repo,'--json',
-            'number,url,state,isDraft,headRefName,headRefOid,baseRefOid,baseRefName,reviewDecision,mergeable,statusCheckRollup,mergeCommit,title,body,assignees,labels']))
+            'number,url,state,isDraft,isCrossRepository,headRefName,headRefOid,baseRefOid,baseRefName,reviewDecision,mergeable,statusCheckRollup,mergeCommit,title,body,assignees,labels']))
 
     def list_prs(self, head, base):
         """List candidate PRs without treating an empty eventual page as proof.
@@ -219,8 +277,8 @@ class GitHub:
         """
         try:
             value = json.loads(command(['gh', 'pr', 'list', '--repo', self.repo,
-                '--state', 'all', '--head', head, '--base', base, '--json',
-                'number,url,state,headRefName,headRefOid,baseRefName,baseRefOid,title,body,assignees,labels']))
+                '--state', 'open' if (head, base) == ('main', 'release') else 'all', '--head', head, '--base', base, '--json',
+                'number,url,state,isCrossRepository,headRefName,headRefOid,baseRefName,baseRefOid,title,body,assignees,labels']))
         except (json.JSONDecodeError, DeliveryError) as exc:
             raise DeliveryError('PR listing incomplete') from exc
         if not isinstance(value, list):
@@ -229,6 +287,10 @@ class GitHub:
 
     @staticmethod
     def _matching_prs(rows, head, base):
+        if (head, base) == ('main', 'release'):
+            return [row for row in rows if row.get('state') == 'OPEN'
+                    and row.get('isCrossRepository') is False
+                    and row.get('baseRefName') == base and row.get('headRefName') == head]
         owners = {head, head.split(':', 1)[-1]}
         return [row for row in rows
                 if row.get('baseRefName') == base and row.get('headRefName') in owners]
@@ -237,7 +299,7 @@ class GitHub:
                     base, allowed_paths=None, env=None):
         """Push one reviewed commit bound to its remote and immutable base."""
         repo = Path(repo).resolve(); oid(head)
-        if branch in ('main', 'master') or branch.startswith('-'):
+        if branch in ('main', 'master', 'release') or branch.startswith('-'):
             raise DeliveryError('A task branch is required for PR publication')
         try:
             if git(repo, 'symbolic-ref', '--short', 'HEAD') != branch:
@@ -269,7 +331,7 @@ class GitHub:
                    for name in names):
                 raise DeliveryError('Selected commit contains an out-of-scope path')
         urls = [git(repo, 'remote', 'get-url', remote),
-                git(repo, 'remote', 'get-url', '--push', remote)]
+                git(repo, 'remote', 'get-url', '--push', '--all', remote)]
         if urls[0] != urls[1]:
             raise DeliveryError('Remote fetch and push destinations differ')
         if urls[0] != expected_remote:
@@ -279,8 +341,9 @@ class GitHub:
         if before_oid and before_oid != head:
             raise DeliveryError('Remote branch diverged; preserve it')
         try:
-            command(['git', 'push', remote,
-                     f'refs/heads/{branch}:refs/heads/{branch}'], cwd=repo)
+            command(['git', '-c', f'remote.{remote}.mirror=false', 'push',
+                     '--no-follow-tags', '--recurse-submodules=no', remote,
+                     f'{head}:refs/heads/{branch}'], cwd=repo)
         except DeliveryError as exc:
             # A lost response is reconciled by the remote readback.  It is
             # never retried as a second push when the result is unknown.
@@ -296,12 +359,14 @@ class GitHub:
                 'unrelated_dirty': dirty}
 
     def create_or_reuse_pr(self, head, base, title, body, *, assignees=(), labels=(),
-                           head_oid, env=None):
+                           head_oid, env=None, english=True):
         """Create/reconcile one PR whose readback is bound to reviewed ``head_oid``."""
-        if not head or not base or head == base or head in ('main', 'master'):
-            raise DeliveryError('A task branch and distinct base are required')
+        promotion = (head, base) == ('main', 'release')
+        if not head or not base or head == base or (not promotion and (
+                head in ('main', 'master') or (self.repo == AGENTS_REPO and 'release' in (head, base)))):
+            raise DeliveryError('Provide a task branch and distinct base or promote main to release')
         oid(head_oid)
-        public_text(title, env, english=True); public_text(body, env, english=True)
+        public_text(title, env, english=english); public_text(body, env, english=english)
         rows = self.list_prs(head, base)
         matches = self._matching_prs(rows, head, base)
         if len(matches) > 1:
@@ -309,7 +374,7 @@ class GitHub:
         if matches:
             result = matches[0]
         else:
-            argv = ['gh', 'pr', 'create', '--repo', self.repo, '--base', base,
+            argv = ['gh', 'pr', 'create', '--draft', '--repo', self.repo, '--base', base,
                     '--head', head, '--title', title, '--body', body]
             for login in assignees: argv += ['--assignee', login]
             for label in labels: argv += ['--label', label]
@@ -359,7 +424,13 @@ class GitHub:
         detail=self.api('branches/'+name)
         if detail.get('protected'):
             # Unavailable discovery remains incomplete, never an empty policy.
-            protection=self.api('branches/'+name+'/protection')
+            try:
+                protection=self.api('branches/'+name+'/protection')
+            except DeliveryError as exc:
+                # A ruleset also marks a branch protected, without classic protection.
+                if not rules or 'Branch not protected (HTTP 404)' not in str(exc):
+                    raise
+                protection = {}
             required=protection.get('required_status_checks') or {}
             bound=required.get('checks',[])
             requirements.extend((x['context'],x.get('app_id')) for x in bound)
@@ -393,21 +464,47 @@ class GitHub:
         if merge_method not in merge_flags:
             raise DeliveryError('Unknown merge strategy')
         oid(head);oid(base)
+        promotion = self.repo == AGENTS_REPO and branch == 'release'
+
+        def verify_source(pr):
+            if promotion and (pr.get('headRefName') != 'main'
+                              or pr.get('isCrossRepository') is not False):
+                raise DeliveryError('Only this repository’s main can be promoted to release')
+
+        def verified_result(result):
+            if promotion:
+                merge = result.get('mergeCommit')
+                sha = merge.get('oid') if isinstance(merge, dict) else None
+                if not isinstance(sha, str):
+                    raise DeliveryError('Missing release merge commit ID')
+                observed = self.api('git/commits/' + oid(sha))
+                parents = [item.get('sha') for item in observed.get('parents', [])]
+                if observed.get('sha') != sha or parents != [base, head]:
+                    raise DeliveryError('Release merge parents differ from approved base and head')
+            return result
+
         first=self.pr(number)
+        verify_source(first)
         if first.get('baseRefName')!=branch:raise DeliveryError('PR targets a different branch')
         if first['state']=='MERGED':
-            if first['headRefOid']!=head:raise DeliveryError('Merged PR has different head')
-            return first
+            if first['headRefOid'] != head or not first.get('mergeCommit'):
+                raise DeliveryError('Merged PR has different head or missing merge commit')
+            return verified_result(first)
         required=self.required_checks(branch)
         threads=self.threads(number)
         current=self.pr(number)
         if current.get('baseRefName')!=branch:raise DeliveryError('PR targets a different branch')
+        verify_source(current)
+        if promotion:
+            if merge_method != 'merge' or not RELEASE_CHECKS <= {
+                    item['context'] for item in required if item.get('app_id') == 15368}:
+                raise DeliveryError('Release requires a merge commit and all GitHub Actions checks')
         if any(isinstance(r,dict) and r.get('app_id') not in (None,-1) for r in required):
             current['checkRuns']=self.check_runs(head)
         fresh_threads=self.threads(number)
         if sorted(threads,key=lambda r:r.get('id',''))!=sorted(fresh_threads,key=lambda r:r.get('id','')):
             raise DeliveryError('Review threads changed; reobserve before merge')
-        merge_ready(current,head,base,required,fresh_threads)
+        merge_ready(current,head,base,required,fresh_threads,promotion=promotion)
         # GitHub enforces native protection and the expected head. The API has no
         # compare-and-swap for base; do not claim an atomic base pin/queue guarantee.
         try:
@@ -418,15 +515,17 @@ class GitHub:
                 result = self.pr(number)
             except DeliveryError as read_exc:
                 raise DeliveryError('Merge outcome unknown; reconcile before retry') from read_exc
+            verify_source(result)
             if result.get('state') != 'MERGED' or result.get('headRefOid') != head:
                 raise DeliveryError('Merge outcome unknown; reconcile before retry') from exc
             if result.get('baseRefName') != branch or not result.get('mergeCommit'):
                 raise DeliveryError('Merge outcome unknown; reconcile before retry') from exc
-            return result
+            return verified_result(result)
         result=self.pr(number)
+        verify_source(result)
         if result['state']!='MERGED' or not result.get('mergeCommit') or result.get('baseRefName')!=branch or result.get('headRefOid')!=head:
             raise DeliveryError('Merge pending; reconcile before retry')
-        return result
+        return verified_result(result)
 
 
 def main(argv=None):
@@ -435,6 +534,9 @@ def main(argv=None):
     check=p.add_parser('check-public');check.add_argument('path',type=Path);check.add_argument('--english',action='store_true')
     revision=p.add_parser('check-public-revision');revision.add_argument('--repo',type=Path,required=True)
     revision.add_argument('--base',required=True);revision.add_argument('--head',required=True)
+    static=p.add_parser('check-main', help='Check the reviewed revision locally without running tests or pushing')
+    static.add_argument('--repo',type=Path,required=True)
+    static.add_argument('--base',required=True);static.add_argument('--head',required=True)
     sync=p.add_parser('sync');sync.add_argument('--repo',type=Path,required=True);sync.add_argument('--remote',required=True)
     sync.add_argument('--lock-root',type=Path,help='Existing service WorkspaceLock root (default: configured AGENTS_ROOT/.local/service-locks)')
     sync.add_argument('--branch',default='main');sync.add_argument('--merge-sha',required=True)
@@ -444,6 +546,10 @@ def main(argv=None):
     args=parser.parse_args(argv)
     try:
         if args.command=='check-public':public_text(args.path.read_text(),english=args.english);result={'status':'checked'}
+        elif args.command=='check-main':
+            static_checks(args.repo,args.base,args.head)
+            public_git_changes(args.repo,args.base,args.head)
+            result={'status':'checked','head':args.head}
         elif args.command=='check-public-revision':
             public_git_changes(args.repo,args.base,args.head);result={'status':'checked'}
         elif args.command=='sync':result={'main':sync_main(args.repo,args.branch,args.merge_sha,args.remote,lock_root=args.lock_root)}

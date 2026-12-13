@@ -27,7 +27,8 @@ another user need their actual entrypoint checked separately.
 ## Language and documentation conflicts
 
 The shared policy and generated bootstrap use English for conversation,
-progress, questions, handoffs and new titles even when input is Japanese.
+progress, questions, handoffs and new titles by default, including for Japanese
+input. Explicit language requests take precedence for their stated scope.
 [Communication policy](../policies/communication.md) preserves explicitly
 requested artifact languages, existing localized artifacts and original
 records, and defines concise explanations and reporting.
@@ -98,7 +99,7 @@ from Japanese managed rules while preserving original user text.
 In fresh native sessions, check the lead agent, loaded policy and Vault location,
 then save and read back a short record. Test English and Japanese inputs, a
 clarification/error, an explicitly requested Japanese artifact and a handoff.
-Conversation should remain English while original sources and requested artifact
+Use English by default, honor explicit language changes, and check that original sources and requested artifact
 languages are preserved. Record configuration installation, model loading and
 observed behavior separately. GUI, CLI, cloud and mobile coverage are distinct.
 A missing provider or authentication failure remains unverified, not passed.

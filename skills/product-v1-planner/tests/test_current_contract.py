@@ -10,10 +10,9 @@ def test_planner_uses_explicit_apply_request_without_legacy_manifest_gate():
 
     assert "mode: proposal | audit | apply" in skill
     assert "explicit write request" in skill
-    assert "Decision Manifest" in skill  # historical status is documented
-    assert "現在の実行に必要な入力ではない" in skill
-    assert "Complete planning units are recorded in the current task system (#67)" in skill
-    assert "Issueization (#69) owns derived Issue creation" in skill
+    assert "Decision Manifest" not in skill
+    assert "Complete planning units are recorded in the current task system" in skill
+    assert "Issueization owns derived Issue creation" in skill
     assert "retain the prior statement and rationale" in skill
     assert "approved-apply" not in skill
 
@@ -45,23 +44,12 @@ def test_sandbox_boundary_uses_explicit_apply_and_issueization_owner():
 
 
 def test_legacy_decision_manifest_is_not_an_active_planner_dependency():
-    """Historical validator artifacts remain visible but are not active inputs."""
-    skill = (ROOT / "SKILL.md").read_text()
-    contract = (ROOT / "references" / "planning-contract.md").read_text()
-    readme = (ROOT / "README.md").read_text()
-    active_docs = "\n".join((skill, contract, readme))
-
-    assert "validate_decision_manifest.py" not in active_docs
-    assert "decision-manifest.schema.json" not in active_docs
-    legacy_validator = ROOT / "scripts" / "validate_decision_manifest.py"
-    assert legacy_validator.exists()
-    assert (ROOT / "references" / "decision-manifest.schema.json").exists()
-
-    active_scripts = [
-        path for path in (ROOT / "scripts").glob("*.py")
-        if path.name != legacy_validator.name
-    ]
-    assert all("validate_decision_manifest" not in path.read_text() for path in active_scripts)
+    for name in ("SKILL.md", "references/planning-contract.md", "README.md"):
+        text = (ROOT / name).read_text()
+        assert "validate_decision_manifest.py" not in text
+        assert "decision-manifest.schema.json" not in text
+    assert not (ROOT / "scripts/validate_decision_manifest.py").exists()
+    assert not (ROOT / "references/decision-manifest.schema.json").exists()
 
 
 def test_runtime_batch_fixture_has_all_bounded_acceptance_cases():

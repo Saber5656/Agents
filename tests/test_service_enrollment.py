@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from harness.context import RequirementLedger, ContextError
+from harness.delegation import SOL
 from harness.service import ServiceStore, main as service_main
 from harness.tasks import TaskStore
 
@@ -63,6 +64,7 @@ class SelectedEnrollmentTests(unittest.TestCase):
             vault_reference="vault://execution-01/criteria.json",
             criteria=["worker evidence"], work_unit="unit-67",
         )
+        self.assertEqual((first["provider"], first["model"], first["effort"]), ("codex", SOL, "low"))
         self.assertEqual(first["id"], second["id"])
         self.assertEqual(first["requirement_id"], self.requirement["id"])
         self.assertEqual(first["work_unit_id"], "unit-67")
@@ -95,7 +97,8 @@ class SelectedEnrollmentTests(unittest.TestCase):
             )
 
     def test_selected_binding_reuses_existing_service_enrollment_and_updates(self):
-        existing = self.service.enroll(self.task["id"], self.workspace, "original request", "original context")
+        existing = self.service.enroll(self.task["id"], self.workspace, "original request", "original context",
+                                       provider="claude", model="custom-fallback", effort="high")
         self.service.record_update(existing["id"], "scope correction", ["vault://execution-01/correction.json"])
         self.ledger.select(self.requirement["id"])
         selected = self.service.enroll_selected(
@@ -104,6 +107,8 @@ class SelectedEnrollmentTests(unittest.TestCase):
             branch="task/selected", immutable_base=self.base,
             vault_reference="vault://execution-01/criteria.json", criteria=["worker evidence"],
         )
+        self.assertEqual((selected["provider"], selected["model"], selected["effort"]),
+                         ("claude", "custom-fallback", "high"))
         self.assertEqual(selected["id"], existing["id"])
         self.assertEqual(selected["prompt"], "original request")
         self.assertEqual(selected["context"], "original context")
@@ -259,6 +264,29 @@ class SelectedEnrollmentTests(unittest.TestCase):
 
         self.assertEqual(outcome["status"], "blocked")
         self.assertEqual(service.get_job(job["id"])["state"], "pending")
+
+    def test_cli_enrollment_defaults_to_codex_sol_low(self):
+        common = ["--task", self.task["id"], "--workspace", str(self.workspace)]
+        commands = [
+            ["enroll", *common, "--prompt", "prompt", "--context", "context"],
+            ["enroll-selected", *common, "--ledger", str(self.root / "ledger.json"),
+             "--requirement", self.requirement["id"], "--repository", "org/repo",
+             "--repository-path", str(self.repo), "--branch", "task/selected",
+             "--immutable-base", self.base, "--vault-reference", "vault://execution-01/criteria.json",
+             "--criteria", "worker evidence"],
+        ]
+        for command in commands:
+            with self.subTest(command=command[0]), \
+                 mock.patch("harness.service.load_agents_env", return_value={
+                     "AGENTS_ROOT": str(self.agents), "AGENTS_VAULT_ROOT": str(self.vault),
+                 }), mock.patch("harness.service.ServiceStore") as store, \
+                 mock.patch("builtins.print"):
+                self.assertEqual(service_main([*command, "--json"]), 0)
+                enroll = getattr(store.return_value, command[0].replace("-", "_"))
+                enroll.assert_called_once()
+                options = enroll.call_args.kwargs
+                self.assertEqual((options["provider"], options["model"], options["effort"]),
+                                 ("codex", None, "low"))
 
     def test_run_cli_forwards_explicit_worker_capacity_to_scheduler(self):
         with mock.patch(

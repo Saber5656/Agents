@@ -251,7 +251,7 @@ class CodexDraftAgent:
                 "--disable", "multi_agent", "--disable", "apps", "--disable", "plugins",
                 "--disable", "shell_tool", "--disable", "browser_use", "--disable", "computer_use",
                 "--disable", "image_generation", "-c", 'web_search="disabled"',
-                "-c", 'skills.max_context_tokens=1', "-"]
+                "-c", 'skills.include_instructions=false', "-"]
         try:
             with tempfile.TemporaryDirectory(prefix="agents-issue-draft-") as scratch:
                 remaining = deadline - time.monotonic()

@@ -87,8 +87,8 @@ def test_all_findings_are_decided_once_with_required_evidence(roots):
     assert result["status"] == "complete"
     assert [item["decision"] for item in result["decisions"]] == ["adopt", "adopt"]
     assert len(calls) == 1
-    assert calls[0]["model"] == "gpt-6-astra"
-    assert calls[0]["reasoning_effort"] == "high"
+    assert calls[0]["model"] == "gpt-6.2-sol"
+    assert calls[0]["reasoning_effort"] == "low"
     assert calls[0]["sandbox"] == "read-only"
     assert set(calls[0]["disabled_features"]) >= {"multi_agent", "apps", "plugins"}
 
@@ -247,7 +247,8 @@ def test_default_codex_request_has_read_only_boundaries_and_persists_identity(ro
     result = decide_findings(spec(agents, vault, "task-root"), review(findings))
     assert result["status"] == "complete"
     command = commands[0][0]
-    assert ["-m", "gpt-6-astra"] == command[command.index("-m"):command.index("-m") + 2]
+    assert "skills.include_instructions=false" in command
+    assert ["-m", "gpt-6.2-sol"] == command[command.index("-m"):command.index("-m") + 2]
     for feature in ("multi_agent", "apps", "plugins"):
         assert command[command.index("--disable", command.index(feature) - 2) + 1] == feature
     assert result["process_identity"]["pid"] == 4242
@@ -259,7 +260,7 @@ def test_default_codex_request_has_read_only_boundaries_and_persists_identity(ro
     report = build_usage_report(vault)
     assert report["attempts_selected"] == 1
     group = report["usage_by_provider_model"][0]
-    assert group["requested_models"] == ["gpt-6-astra"]
+    assert group["requested_models"] == ["gpt-6.2-sol"]
     assert group["actual_model"] is None
     assert group["token_totals"] == {"input_tokens": 4}
     assert group["prompt_bytes"] > 0

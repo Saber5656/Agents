@@ -59,14 +59,15 @@ class EvidenceWriter:
 
 def test_summary(output: str) -> dict[str, int]:
     summary = {"collected": 0, "passed": 0, "failed": 0, "errors": 0, "skipped": 0, "xfailed": 0}
-    for value, label in re.findall(r"(\d+) (passed|failed|errors?|skipped|xfailed)", output):
+    # Only the totals from pytest -q count. Warnings and failure details may
+    # themselves quote test summaries, and subtests do not add test cases.
+    totals = output.strip().rpartition("\n")[2].strip("= ")
+    if not re.search(r" in \d+(?:\.\d+)?s(?: \([\d:]+\))?$", totals):
+        return summary
+    for value, label in re.findall(r"(\d+) (passed|failed|errors?|skipped|xfailed)\b", totals):
         key = "errors" if label.startswith("error") else label
         summary[key] = int(value)
-    collected = re.search(r"(\d+) tests? collected", output)
-    if collected:
-        summary["collected"] = int(collected.group(1))
-    if not summary["collected"]:
-        summary["collected"] = sum(summary[key] for key in ("passed", "failed", "errors", "skipped", "xfailed"))
+    summary["collected"] = sum(summary.values())
     return summary
 
 
@@ -115,7 +116,8 @@ def run_benchmark(root: Path, writer: EvidenceWriter) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[1])
-    parser.add_argument("--skip-portfolio", action="store_true", help="run tests only")
+    parser.add_argument("--skip-portfolio", action="store_true", help="omit the skill portfolio scan")
+    parser.add_argument("--fail-on-skip", action="store_true", help="reject skipped pytest cases on release")
     parser.add_argument(
         "--evidence-dir",
         type=Path,
@@ -134,11 +136,11 @@ def main() -> int:
     if not test_paths:
         report_error(writer, "validation error: no test roots found")
         return 2
-    command = [sys.executable, "-m", "pytest", "-q", "-rs", *[str(path) for path in test_paths]]
+    command = [sys.executable, "-m", "pytest", "-q", "-rs", "--color=no", *[str(path) for path in test_paths]]
     tests = run(command, root)
     test_output = tests.stdout + tests.stderr
     writer.save_text("pytest-output.txt", test_output)
-    counts = test_summary(test_output)
+    counts = test_summary(tests.stdout)
     print(f"tests: discovered={counts['collected']} passed={counts['passed']} failed={counts['failed']} errors={counts['errors']} skipped={counts['skipped']} xfailed={counts['xfailed']}")
     for line in test_output.splitlines():
         if line.lstrip().startswith("SKIPPED"):
@@ -150,10 +152,15 @@ def main() -> int:
         report_error(writer, "validation error: pytest discovered no tests")
         return 2
 
+    test_code = tests.returncode
+    if args.fail_on_skip and counts["skipped"]:
+        report_error(writer, "validation error: release checks require zero skipped tests")
+        test_code = test_code or 1
+
     benchmark_code = run_benchmark(root, writer)
     if args.skip_portfolio:
         print("portfolio: skipped by explicit option")
-        return tests.returncode or benchmark_code
+        return test_code or benchmark_code
 
     revision_result = run(["git", "rev-parse", "HEAD"], root)
     revision = revision_result.stdout.strip()
@@ -186,14 +193,21 @@ def main() -> int:
         except json.JSONDecodeError as error:
             report_error(writer, f"validation error: portfolio scanner emitted invalid JSON: {error}")
             return 2
-        audit = report.get("audit", {})
-        summary = report.get("summary", {})
-        metrics = summary.get("metrics", {})
+        if (not isinstance(report, dict)
+                or not isinstance(report.get("audit"), dict)
+                or not isinstance(report.get("summary"), dict)
+                or not isinstance(report["summary"].get("metrics"), dict)
+                or not isinstance(report.get("findings"), list)):
+            report_error(writer, "portfolio error: invalid report structure")
+            return 2
+        audit = report["audit"]
+        summary = report["summary"]
+        metrics = summary["metrics"]
         print(
             "portfolio: status={status} skills={skills} findings={findings} blockers={blockers} "
             "compliance={compliance} scope_digest={digest}".format(
                 status=audit.get("status", "missing"),
-                skills=metrics.get("skill_count", len(report.get("inventory", []))),
+                skills=metrics.get("skill_count", "unknown"),
                 findings=len(report.get("findings", [])),
                 blockers=metrics.get("blocker_count", "unknown"),
                 compliance=summary.get("compliance_status", "missing"),
@@ -203,10 +217,19 @@ def main() -> int:
         if result.returncode == 2 or audit.get("status") != "complete":
             report_error(writer, f"portfolio error: {audit.get('incomplete_reason', result.stderr.strip() or 'audit incomplete')}")
             return 2
-        if result.returncode not in (0, 1):
-            print(result.stderr, file=sys.stderr, end="")
-            return result.returncode
-    return tests.returncode or benchmark_code
+        inventory = report.get("inventory")
+        if (not isinstance(inventory, list) or not inventory
+                or type(metrics.get("skill_count")) is not int
+                or metrics["skill_count"] != len(inventory)):
+            report_error(writer, "portfolio error: empty or inconsistent skill inventory")
+            return 2
+        if type(metrics.get("blocker_count")) is not int or metrics["blocker_count"] < 0:
+            report_error(writer, "portfolio error: invalid blocker count")
+            return 2
+        if result.returncode or summary.get("hard_gate_pass") is not True or metrics["blocker_count"] != 0:
+            report_error(writer, result.stderr.strip() or "portfolio error: skill audit did not pass")
+            return result.returncode or 1
+    return test_code or benchmark_code
 
 
 if __name__ == "__main__":

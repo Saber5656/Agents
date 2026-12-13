@@ -20,12 +20,13 @@ import tempfile
 import time
 from typing import Any, Mapping
 
+from .delegation import SOL
 from .tasks import TaskStore
 from .runner import classify
 
 
-MODEL = "gpt-6-astra"
-REASONING_EFFORT = "high"
+MODEL = SOL
+REASONING_EFFORT = "low"
 SANDBOX = "read-only"
 DISABLED_FEATURES = ("multi_agent", "apps", "plugins", "browser_use", "computer_use", "image_generation")
 PAID_ROUTE_KEYS = frozenset({
@@ -195,7 +196,7 @@ def _run_codex_review(spec: Mapping[str, Any], prompt: str, directory: Path) -> 
                "-c", 'approval_policy="never"', "-c", f'model_reasoning_effort="{REASONING_EFFORT}"']
     for feature in DISABLED_FEATURES:
         command.extend(["--disable", feature])
-    command.extend(["-c", 'web_search="disabled"', "-c", "skills.max_context_tokens=1", "-"])
+    command.extend(["-c", 'web_search="disabled"', "-c", "skills.include_instructions=false", "-"])
     process_identity = {"pid": None, "started_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
                         "argv": command, "cwd": str(workspace)}
     from .runner import execute

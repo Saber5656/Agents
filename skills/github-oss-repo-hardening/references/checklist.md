@@ -27,7 +27,7 @@ Use this checklist after a repository is created, or before a repository is made
 | Confirm visibility | Public-first if OSS development can be public | `gh repo view --json visibility,isPrivate` |
 | Confirm default branch | Default branch is `main` unless project deliberately uses another name | `gh repo view --json defaultBranchRef` |
 | Confirm release posture | README says pre-alpha / experimental / no release yet | README content |
-| Confirm branch policy | Short-lived branches open PRs to protected `main`; no permanent `developer` branch by default | README / CONTRIBUTING |
+| Confirm branch policy | Confirm direct main with release PRs or a project requirement for task PRs | README / CONTRIBUTING |
 
 ## Phase 1: Baseline Files
 
@@ -122,7 +122,12 @@ Some settings vary by plan, owner type, language, and repository state. Mark unc
 
 ## Phase 5: Main Ruleset
 
-Initial solo-maintainer target:
+For a direct main workflow, protect both long-lived branches against deletion
+and force pushes. Verify local checks and direct fast-forward publication to
+main. Require a same-repository main → release PR and CI for promotion. Keep
+merge commits on release. See `$AGENTS_ROOT/docs/git-delivery.md`.
+
+The following table applies only to projects requiring PRs to main.
 
 | Rule | Initial Recommendation |
 |---|---|
@@ -181,8 +186,9 @@ or merge group webhooks, including branches with the `gh-readonly-queue/{base_br
 
 | Check | Expected Result |
 |---|---|
-| Direct push to `main` | Rejected |
-| Branch -> PR -> checks -> merge | Works |
+| Direct main workflow | Reviewed fast-forward push reaches `main` without a push workflow. Direct release updates are rejected. |
+| Promotion | Same-repository `main` → `release` PR requires CI and a merge commit. |
+| Task PR workflow, if selected | Direct main push rejected. Task PR runs required checks before merge. |
 | Merge queue, if enabled | `Add to merge queue` runs required `merge_group` checks and merges only after they pass |
 | Fork PR from external user | Requires approval before risky workflows |
 | Workflow change PR | Flagged for owner review |

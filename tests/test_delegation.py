@@ -73,9 +73,56 @@ class DelegationTests(unittest.TestCase):
     def calls(self):
         return [json.loads(line) for line in self.log.read_text().splitlines()] if self.log.exists() else []
 
+    def test_default_route_matches_plan_command_sandbox_and_receipt(self):
+        cases = [('research', 'gpt-6-luna', 'read-only'),
+                 ('write', 'gpt-6-luna', 'workspace-write'),
+                 ('implement', 'gpt-6.2-sol', 'workspace-write'),
+                 ('review', 'gpt-6.2-sol', 'read-only')]
+        for kind, model, sandbox in cases:
+            with self.subTest(kind=kind):
+                self.run_dir = self.run_dir.with_name(kind)
+                if kind == 'review':
+                    self.env['ANSWER'] = '{"verdict":"approve","findings":[],"limitations":[]}'
+                before = len(self.calls())
+                code, plan = self.invoke('--plan', kind=kind)
+                self.assertEqual((code, len(self.calls())), (0, before))
+                self.assertEqual(plan['primary'], f'codex/{model}/low')
+                self.assertIsNone(plan['quota_fallback'])
+                self.assertEqual(plan['read_only'], sandbox == 'read-only')
+                code, result = self.invoke(kind=kind)
+                self.assertEqual(code, 0, result)
+                probe, call = self.calls()[before:]
+                self.assertEqual(probe[1], ['login', 'status'])
+                self.assertEqual(call[0], 'codex')
+                argv = call[1]
+                self.assertEqual(argv[argv.index('-m') + 1], model)
+                self.assertEqual(argv[argv.index('-s') + 1], sandbox)
+                self.assertIn('model_reasoning_effort="low"', argv)
+                self.assertEqual(result['attempts'][0]['requested_model'], model)
+                self.assertIsNone(result['attempts'][0]['actual_model'])
+                self.assertEqual(result['delegation']['primary'], plan['primary'])
+                self.assertEqual(self.invoke('--resume', kind=kind)[0], 0)
+                self.assertEqual(len(self.calls()), before + 2)
+
+    def test_legacy_codex_route_can_be_pinned_but_cannot_reuse_another_model(self):
+        args = ('--provider', 'codex', '--reason', 'Existing assignment')
+        legacy = (*args, '--codex-model', 'gpt-5.6-luna')
+        self.assertEqual(self.invoke(*legacy)[0], 0)
+        self.assertEqual(self.invoke(*args, '--resume')[0], 0)
+        self.assertEqual(self.invoke(*args, '--resume', '--codex-model', 'gpt-6.2-sol')[0], 2)
+        self.assertEqual(self.invoke(*legacy, '--resume')[0], 0)
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_resume_infers_the_original_claude_route_when_provider_omitted(self):
+        self.assertEqual(self.invoke('--provider', 'claude')[0], 0)
+        self.assertEqual(self.invoke('--resume', '--plan')[1]['primary'], 'claude/sonnet/low')
+        self.assertEqual(self.invoke('--resume')[0], 0)
+        self.assertEqual(self.invoke('--resume', '--provider', 'codex', '--reason', 'change')[0], 2)
+        self.assertEqual(len(self.calls()), 2)
+
     def test_plan_is_offline_and_reports_primary_and_fallback_without_persisting(self):
         with patch.object(runner, 'terminal_environment', side_effect=AssertionError('shell')):
-            code, plan = self.invoke('--plan')
+            code, plan = self.invoke('--provider', 'claude', '--plan')
         self.assertEqual(code, 0)
         self.assertEqual(plan['primary'], 'claude/sonnet/low')
         self.assertEqual(plan['quota_fallback'], 'codex/gpt-5.6-luna/low')
@@ -85,7 +132,7 @@ class DelegationTests(unittest.TestCase):
         self.assertEqual(self.calls(), [])
 
     def test_read_only_research_uses_the_focused_brief_and_requires_evidence(self):
-        code, result = self.invoke()
+        code, result = self.invoke('--provider', 'claude')
         self.assertEqual(code, 0, result)
         self.assertEqual(result['status'], 'completed')
         self.assertEqual(result['delegation']['kind'], 'research')
@@ -107,7 +154,7 @@ class DelegationTests(unittest.TestCase):
         for kind in ('implement', 'write'):
             with self.subTest(kind=kind):
                 self.run_dir = self.run_dir.with_name(kind)
-                code, result = self.invoke(kind=kind)
+                code, result = self.invoke('--provider', 'claude', kind=kind)
                 self.assertEqual(code, 0, result)
                 _, argv, prompt = self.calls()[-1]
                 self.assertIn('Edit', argv[argv.index('--tools') + 1])
@@ -127,7 +174,7 @@ class DelegationTests(unittest.TestCase):
         self.assertEqual(result['delegation']['reason'], 'ChatGPT-only host')
         _, argv, _ = self.calls()[-1]
         self.assertEqual(argv[argv.index('-s') + 1], 'read-only')
-        self.assertEqual(argv[argv.index('-m') + 1], 'gpt-5.6-luna')
+        self.assertEqual(argv[argv.index('-m') + 1], 'gpt-6.2-sol')
         self.assertIn('multi_agent', argv)
         self.assertNotIn('--add-dir', argv)
         self.assertIn('web_search="disabled"', argv)
@@ -153,9 +200,9 @@ class DelegationTests(unittest.TestCase):
 
     def test_resume_does_not_enable_an_initially_disabled_quota_handoff(self):
         self.env['QUOTA'] = '1'
-        code, first = self.invoke('--no-fallback')
+        code, first = self.invoke('--provider', 'claude', '--no-fallback')
         self.assertEqual((code, first['status']), (2, 'usage_limit'))
-        code, result = self.invoke('--resume')
+        code, result = self.invoke('--provider', 'claude', '--resume')
         self.assertEqual((code, result.get('error')), (2, 'request_mismatch'))
         self.assertEqual(len(self.calls()), 2)
 
@@ -178,17 +225,17 @@ class DelegationTests(unittest.TestCase):
 
     def test_final_review_cannot_be_promoted_by_replaying_a_later_log(self):
         self.env['ANSWER'] = '{"verdict":"incomplete","findings":[],"limitations":["missing evidence"]}'
-        self.assertEqual(self.invoke(kind='review')[0], 2)
+        self.assertEqual(self.invoke('--provider', 'claude', kind='review')[0], 2)
         (self.run_dir / '0-claude-stdout.jsonl').write_text(json.dumps({
             'type': 'result', 'subtype': 'success',
             'structured_output': {'verdict': 'approve', 'findings': [], 'limitations': []}}))
-        code, resumed = self.invoke('--resume', kind='review')
+        code, resumed = self.invoke('--provider', 'claude', '--resume', kind='review')
         self.assertEqual((code, resumed['status']), (2, 'review_incomplete'))
         self.assertEqual(len(self.calls()), 2)
 
     def test_quota_is_the_only_automatic_switch_and_both_logins_are_checked(self):
         self.env['QUOTA'] = '1'
-        code, result = self.invoke()
+        code, result = self.invoke('--provider', 'claude')
         self.assertEqual(code, 0, result)
         self.assertEqual([call[0] for call in self.calls()], ['claude', 'claude', 'codex', 'codex'])
         self.assertEqual([a['status'] for a in result['attempts']], ['usage_limit', 'completed'])
@@ -199,7 +246,7 @@ class DelegationTests(unittest.TestCase):
 
     def test_failed_auth_never_spends_inference_and_never_switches(self):
         self.env['NO_CLAUDE'] = '1'
-        code, result = self.invoke()
+        code, result = self.invoke('--provider', 'claude')
         self.assertEqual(code, 2)
         self.assertEqual(result['status'], 'auth_error')
         self.assertEqual([call[0] for call in self.calls()], ['claude'])
@@ -231,7 +278,7 @@ class DelegationTests(unittest.TestCase):
         self.prompt.write_text(json.dumps(work))
         answer = json.loads(self.env['ANSWER'])
         self.env['ANSWER'] = json.dumps({name: answer for name in work})
-        code, result = self.invoke('--batch')
+        code, result = self.invoke('--provider', 'claude', '--batch')
         self.assertEqual(code, 0, result)
         self.assertEqual(result['delegation']['items'], list(work))
         self.assertEqual(len(self.calls()), 2)
@@ -266,13 +313,13 @@ class DelegationTests(unittest.TestCase):
 
     def test_never_retry_or_promote_on_blocked_fallback(self):
         self.env.update(QUOTA='1', LOGIN='Logged in using an API key, ChatGPT not active')
-        code, result = self.invoke()
+        code, result = self.invoke('--provider', 'claude')
         self.assertEqual(code, 2)
         self.assertEqual(result['preflight']['provider'], 'codex')
         self.assertEqual(result['status'], 'auth_error')
         self.assertEqual([call[0] for call in self.calls()], ['claude', 'claude', 'codex'])
         self.assertEqual(len(result['attempts']), 1)
-        self.assertEqual(self.invoke()[0], 2)
+        self.assertEqual(self.invoke('--provider', 'claude')[0], 2)
         self.assertEqual(len(self.calls()), 3)
 
     def test_no_inference_on_unrecognized_mode_or_charge_source(self):

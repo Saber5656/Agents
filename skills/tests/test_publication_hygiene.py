@@ -3,22 +3,12 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 import subprocess
-import tempfile
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-RETIRED_FLAT_ROOT_CONTRACT = (
-    "Retired flat-skills local setup contract; successor coverage is in "
-    "tests/test_installation.py and docs/skill-installation.md"
-)
 
 
 class PublicationHygieneTest(unittest.TestCase):
-    def local_setup_script(self) -> str:
-        readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")
-        local_setup = readme.split("## Local setup", 1)[1]
-        return local_setup.split("```bash", 1)[1].split("```", 1)[0].strip()
-
     def assert_ignored(self, path: str) -> None:
         result = subprocess.run(
             ["git", "check-ignore", "--no-index", "-q", path],
@@ -104,72 +94,6 @@ class PublicationHygieneTest(unittest.TestCase):
         }:
             with self.subTest(path=path):
                 self.assert_publishable(path)
-
-    @unittest.skip(RETIRED_FLAT_ROOT_CONTRACT)
-    def test_local_setup_creates_parents_and_skill_links(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            home = Path(temp_dir) / "home"
-            repo = Path(temp_dir) / "skills"
-            repo.mkdir()
-
-            result = subprocess.run(
-                ["bash", "-c", self.local_setup_script()],
-                env={"HOME": str(home), "SKILLS_REPO_ROOT": str(repo)},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-
-            self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(repo.resolve(), (home / ".claude/skills").resolve())
-            self.assertEqual(repo.resolve(), (home / ".codex/skills").resolve())
-
-    @unittest.skip(RETIRED_FLAT_ROOT_CONTRACT)
-    def test_local_setup_refuses_to_replace_a_real_directory(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            home = Path(temp_dir) / "home"
-            repo = Path(temp_dir) / "skills"
-            existing = home / ".claude/skills"
-            existing.mkdir(parents=True)
-            repo.mkdir()
-
-            result = subprocess.run(
-                ["bash", "-c", self.local_setup_script()],
-                env={"HOME": str(home), "SKILLS_REPO_ROOT": str(repo)},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-
-            self.assertNotEqual(0, result.returncode)
-            self.assertIn("Refusing to replace existing directory", result.stderr)
-            self.assertTrue(existing.is_dir())
-            self.assertFalse((existing / "skills").exists())
-
-    @unittest.skip(RETIRED_FLAT_ROOT_CONTRACT)
-    def test_local_setup_updates_existing_symlinks(self) -> None:
-        with tempfile.TemporaryDirectory() as temp_dir:
-            home = Path(temp_dir) / "home"
-            repo = Path(temp_dir) / "skills"
-            previous = Path(temp_dir) / "previous-skills"
-            repo.mkdir()
-            previous.mkdir()
-            (home / ".claude").mkdir(parents=True)
-            (home / ".codex").mkdir(parents=True)
-            (home / ".claude/skills").symlink_to(previous)
-            (home / ".codex/skills").symlink_to(previous)
-
-            result = subprocess.run(
-                ["bash", "-c", self.local_setup_script()],
-                env={"HOME": str(home), "SKILLS_REPO_ROOT": str(repo)},
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-
-            self.assertEqual(0, result.returncode, result.stderr)
-            self.assertEqual(repo.resolve(), (home / ".claude/skills").resolve())
-            self.assertEqual(repo.resolve(), (home / ".codex/skills").resolve())
 
     def test_readme_documents_the_current_nested_skill_root(self) -> None:
         readme = (REPO_ROOT / "README.md").read_text(encoding="utf-8")

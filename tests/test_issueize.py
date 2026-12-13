@@ -353,4 +353,5 @@ class DraftProtocolRegressionTests(unittest.TestCase):
         argv=run.call_args.args[0]
         for feature in ('apps','plugins','shell_tool','multi_agent'):
             self.assertIn(['--disable',feature],[argv[i:i+2] for i in range(len(argv)-1)])
+        self.assertIn('skills.include_instructions=false', argv)
         self.assertIn('Draft only',run.call_args.kwargs['input'])

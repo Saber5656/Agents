@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Create or update a GitHub default-branch ruleset for solo OSS repositories.
+"""Preview a default branch template or a supplied GitHub branch ruleset.
 
-The default mode is dry-run. Applying changes requires both:
+The default mode is dry-run. Applying changes requires all of the following:
 
 - a selected GH_TOKEN credential, or the existing explicit auth override
 - a reviewed context snapshot and payload
@@ -574,7 +574,9 @@ def print_manifest(
     if args.allow_stored_gh_auth:
         print("Legacy auth override: accepts the actual selected source; does not switch to stored credentials")
     print("Required permission: repository Administration: write")
-    print("Change summary: create or update an active default-branch ruleset")
+    action = "create" if method == "POST" else "update"
+    print(f"Change summary: {action} branch ruleset {json.dumps(payload['name'])} "
+          f"(enforcement: {json.dumps(payload.get('enforcement', 'unspecified'))})")
     print("Reversible: yes")
     print("Rollback: edit or delete the ruleset in GitHub UI, or apply a saved previous payload with --payload-in")
     print("Context: review a private --context-out snapshot in the intended executor before apply")
@@ -589,18 +591,9 @@ def print_manifest(
     print(f"- bypass actors: {len(payload.get('bypass_actors', []))}")
     for rule in payload.get("rules", []):
         rule_type = rule.get("type", "unknown")
-        if rule_type == "pull_request":
-            parameters = rule.get("parameters", {})
-            merge_methods = ", ".join(parameters.get("allowed_merge_methods", []))
-            print(
-                "- pull_request: "
-                f"approvals {parameters.get('required_approving_review_count')}, "
-                "review thread resolution "
-                f"{json.dumps(parameters.get('required_review_thread_resolution'))}, "
-                f"merge methods {merge_methods}"
-            )
-        else:
-            print(f"- {rule_type}")
+        print(f"- {json.dumps(rule_type)}")
+        if rule_type in ("pull_request", "required_status_checks"):
+            print("  " + json.dumps(rule.get("parameters", {}), sort_keys=True))
     print()
     print("Apply command for the same reviewed executor and credential selectors:")
     print(shlex.join(apply_command(args, method, payload_path)))

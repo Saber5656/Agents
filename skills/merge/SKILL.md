@@ -4,18 +4,14 @@ description: Merge or reconcile branches in the requested local checkout while p
 user-invocable: true
 category: Dev
 status: active
-updated: 2026-09-08
+updated: 2026-12-13
 ---
 
 # merge
 
-## Current execution contract
-
-Read `$AGENTS_ROOT/COMMON-AGENTS.md` and `$SKILLS_ROOT/CURRENT-WORKFLOW.md` for the active workflow. The user's current scope and explicit restrictions take precedence. Retired Saihai intake, authority/manifest artifacts, fixed roles and approval gates are not prerequisites. Existing `references/` material that describes those mechanisms is historical reference, not an executable prerequisite. Do not start a retired runtime or install hooks/configuration as an incidental step.
-
-Use existing changes and verified results. Preserve unrelated files, index entries and commits. Record original requirements, corrections, decisions, raw available evidence and limits in Agents Vault; link them from the local task. Separate new unrelated discoveries from repairs needed to finish the assigned work. Capture discoveries locally for the separate issueization batch; repair accepted in-scope defects autonomously.
-
 ## Local merge
+
+For a release promotion use `pr` and `pr-merge-gate`. Never merge a task directly into release.
 
 Identify whether the request means a local branch merge or a GitHub PR merge. Route an explicit PR URL/number to `pr-merge-gate`; do not consume it as a request to update every local repository.
 

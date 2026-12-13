@@ -55,6 +55,7 @@ class LiveBenchmarkTests(unittest.TestCase):
                 contextlib.redirect_stdout(io.StringIO()) as output:
             def simulate_output(argv, env, cwd, prompt, timeout, **paths):
                 self.assertEqual(argv[0], provider)
+                self.assertEqual(argv[argv.index('-m') + 1], 'gpt-6-luna')
                 self.assertEqual(argv[argv.index('-s') + 1], 'read-only')
                 self.assertNotIn('B@8', prompt)
                 self.assertNotIn('105/1', prompt)

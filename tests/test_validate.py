@@ -99,3 +99,68 @@ def test_handoff_measurement_required_and_bounded_even_if_counts_pass(tmp_path, 
         monkeypatch.setattr(validate, 'run',
                             lambda *args: subprocess.CompletedProcess([], 0, json.dumps(report), ''))
         assert validate.run_benchmark(tmp_path, validate.EvidenceWriter(tmp_path)) != 0
+
+
+def test_release_rejects_skips_even_if_pytest_exits_zero(monkeypatch):
+    import subprocess
+    import sys
+
+    output = '1 passed, 2 skipped in 1s'
+    monkeypatch.setattr(validate, 'run', lambda *args: subprocess.CompletedProcess([], 0, output, ''))
+    monkeypatch.setattr(validate, 'run_benchmark', lambda *args: 0)
+    monkeypatch.setattr(sys, 'argv', ['validate.py', '--skip-portfolio'])
+    assert validate.main() == 0
+    monkeypatch.setattr(sys, 'argv', ['validate.py', '--skip-portfolio', '--fail-on-skip'])
+    assert validate.main() == 1
+    output = 'Warning: 1 skipped before retry\n3 passed, 1 warning in 1s'
+    assert validate.main() == 0
+    output = '1 skipped in a warning, 2 passed in a message'
+    assert validate.main() == 2
+
+
+def test_pytest_totals_ignore_warning_counts_and_subtests():
+    output = '9 tests collected in a warning\n1600 passed, 656 subtests passed in 245.95s (0:04:05)'
+    assert validate.test_summary(output)['collected'] == 1600
+    assert validate.test_summary('1 error, 12 skipped in 0.45s')['errors'] == 1
+
+
+def test_release_validator_requires_nonempty_complete_audit_without_blockers(monkeypatch):
+    import json
+    import subprocess
+    import sys
+
+    def run(command, root):
+        output = ""
+        if "pytest" in command:
+            output = "1 passed in 1.00s"
+        if command[:2] == ["git", "rev-parse"]:
+            output = "a" * 40
+        if "--manifest" in command:
+            Path(command[command.index("--json") + 1]).write_text(json.dumps(report))
+            Path(command[command.index("--markdown") + 1]).write_text("# Audit")
+            return subprocess.CompletedProcess(command, scanner_exit, output, "")
+        return subprocess.CompletedProcess(command, 0, output, "")
+
+    monkeypatch.setattr(sys, "argv", ["validate.py"])
+    monkeypatch.setattr(validate, "run", run)
+    monkeypatch.setattr(validate, "run_benchmark", lambda *args: 0)
+    for count, gate, blockers, scanner_exit, expected in (
+        (1, True, 0, 0, 0),
+        (1, False, 1, 0, 1),
+        (0, True, 0, 0, 2),
+        (1, True, 0, 1, 1),
+        (1, True, 1, 0, 1),
+        (1, True, False, 0, 2),
+        (1, True, 0.0, 0, 2),
+    ):
+        report = {"audit": {"status": "complete"}, "inventory": [{}] * count,
+                  "findings": [{"severity": "medium"}],
+                  "summary": {"hard_gate_pass": gate, "metrics": {
+                      "skill_count": count, "blocker_count": blockers}}}
+        assert validate.main() == expected
+
+    for report in (None, [], {"inventory": None}, {"findings": None},
+                   {"audit": None}, {"summary": {"metrics": []}},
+                   {"audit": {"status": "complete"}, "inventory": None, "findings": [],
+                    "summary": {"hard_gate_pass": True, "metrics": {"skill_count": 1, "blocker_count": 0}}}):
+        assert validate.main() == 2

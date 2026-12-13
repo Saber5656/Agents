@@ -24,7 +24,13 @@ whole request with the lead.
 
 These choices draw on the [pstack benchmark checklist](https://github.com/cursor/plugins/blob/main/pstack/skills/benchmark-checklist/SKILL.md)
 and [iteration playbook](https://github.com/cursor/plugins/blob/main/pstack/skills/poteto-mode/playbooks/hillclimb.md).
-The existing runner, subscription routes and repository policies remain in use.
+Apply [experience first](https://github.com/cursor/plugins/blob/main/pstack/skills/principle-experience-first/SKILL.md)
+by trying the user's actual journey on the candidate build or watching the
+final exported cut. Compare the weakest moment to the same moment in the
+previous version. A local test passing cannot establish that experience.
+[Encode recurring failures in structure](https://github.com/cursor/plugins/blob/main/pstack/skills/principle-encode-lessons-in-structure/SKILL.md)
+with a failing fixture or an executable check near the operation. Remove
+duplicated prose when the behavior is enforced there.
 
 ## Give a worker one bounded assignment
 
@@ -50,7 +56,10 @@ limit is 12,288 UTF-8 bytes including the worker instructions. Narrow a large
 brief or explicitly change `--max-prompt-bytes`. Extra handoff context is
 capped at 4,096 bytes. The full redacted checkpoint stays in the Vault.
 These limits cover the supplied text. The provider can also load project
-instructions, use tools and consume additional tokens.
+instructions, use tools and consume additional tokens. Bounded Codex workers
+omit the automatic skill catalog with `skills.include_instructions=false`.
+Provide the specific files the worker needs. See the
+[Codex configuration reference](https://learn.chatgpt.com/docs/config-file/config-reference).
 
 | Kind | Give the worker | Check before accepting |
 | --- | --- | --- |
@@ -66,14 +75,17 @@ Claude's read tools or the Codex read-only sandbox. Editing uses the existing
 CLI workspace permissions. Bound the writable checkout itself when isolation
 matters. File access depends on the CLI and the workspace permissions.
 
-Claude Sonnet at low effort is the default. Only a provider quota signal
-can trigger automatic handoff to Codex `gpt-5.6-luna` at low effort.
-`--no-fallback` disables it. Authentication failures require diagnosis.
-If the task needs the verified ChatGPT route, select `--provider codex`
-with a specific `--reason`. Each delegated attempt checks subscription
-authentication and blocked billing configuration before inference. Do not
-send secrets. The classic [run and review commands](../harness/README.md)
-remain available for role-specific work and existing integrations.
+By default `delegate` sends research and writing to `gpt-6-luna` and
+implementation and independent review to `gpt-6.2-sol` at low effort.
+The receiving agent owns cross-task decisions and verification. A route
+preview is a plan. A CLI request alone does not identify the serving model.
+
+To pin a Codex model, use `--provider codex --reason TEXT --codex-model MODEL`.
+An explicit `--provider claude` selects Sonnet at low effort with the existing
+`gpt-5.6-luna` quota handoff. `--no-fallback` disables handoff. Never treat a
+login or permission error as quota. Each attempt checks subscription access
+and blocked billing configuration. The classic [run and review commands](../harness/README.md)
+retain their Claude-first defaults for existing integrations.
 
 ## Check the record
 
@@ -91,6 +103,9 @@ reuse. A Git status entry alone cannot establish untracked file contents.
 Keep the review workspace stable and the run directory separate from it.
 
 For recovery, supply the original arguments with `--run-dir` and `--resume`.
+An omitted provider or model reuses the recorded route, including older
+Claude defaults and pinned Luna runs. Keep the original override reason
+and fallback policy. A conflicting model cannot reuse the record.
 The directory must be under `$AGENTS_VAULT_ROOT/01-Projects/agent-runs`.
 A completed or malformed answer is reused. A different assignment or changed
 review evidence requires its own directory. Resolve transport failures and

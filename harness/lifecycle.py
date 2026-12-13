@@ -1,4 +1,4 @@
-"""Durable local work-unit, chat, and merged-worktree lifecycle primitives.
+"""Durable local work-unit, chat, and delivered-worktree lifecycle primitives.
 
 The module keeps local provenance separate from the Codex App backend.  A
 backend adapter is deliberately injected by callers; this module never treats
@@ -29,7 +29,7 @@ class LifecycleError(RuntimeError):
 
 
 class CleanupError(LifecycleError):
-    """A merged worktree is not safe to remove yet."""
+    """A delivered worktree is not safe to remove yet."""
 
 
 def _now():
@@ -237,7 +237,7 @@ class LifecycleStore:
         worktree = Path(worktree).absolute()
         if not worktree.is_dir():
             raise LifecycleError("worktree must be an existing directory")
-        if branch in ("main", "master") or (branch and branch.startswith("-")):
+        if branch in ("main", "master", "release") or (branch and branch.startswith("-")):
             raise LifecycleError("cleanup cannot target the canonical branch")
         repository_path = Path(repository_path).resolve() if repository_path else None
         context_path = str(Path(context_path).resolve()) if context_path else None
@@ -277,15 +277,21 @@ class LifecycleStore:
             self._write(data)
             return _copy(unit)
 
-    def set_delivery(self, unit_id, *, merged, main_synced, context_saved,
-                     context_path=None, merge_commit=None, main_sync_ref=None):
+    def set_delivery(self, unit_id, *, main_synced, context_saved, merged=False,
+                     context_path=None, merge_commit=None, main_sync_ref=None, direct_commit=None):
+        direct = _full_oid(direct_commit) if direct_commit is not None else None
+        if direct and (merged or merge_commit):
+            raise LifecycleError("record either a direct publication or a merge")
+
         def mutate(unit):
+            if direct and (direct == unit["base_oid"] or unit.get("published_commit") not in (None, direct)):
+                raise LifecycleError("direct publication does not identify the work unit")
             if context_path is not None:
                 unit["context_path"] = str(Path(context_path).resolve())
             unit["delivery"] = {"merged": bool(merged), "main_synced": bool(main_synced),
                                 "context_saved": bool(context_saved),
                                 "merge_commit": _full_oid(merge_commit) if merge_commit else None,
-                                "main_sync_ref": main_sync_ref}
+                                "main_sync_ref": main_sync_ref, "direct_commit": direct}
         return self.update(unit_id, mutate)
 
 
@@ -571,8 +577,13 @@ class ChatLifecycle:
 
     def _require_delivery(self, unit):
         delivery = unit["delivery"]
-        if not all(delivery.get(key) for key in ("merged", "main_synced", "context_saved")):
-            raise LifecycleError("merge, main synchronization, and saved context are required")
+        direct = delivery.get("direct_commit")
+        if direct:
+            if delivery.get("merged") or delivery.get("merge_commit") or _full_oid(direct) == unit["base_oid"]:
+                raise LifecycleError("inconsistent direct publication record")
+        if (not (delivery.get("merged") or direct) or not delivery.get("main_synced")
+                or not delivery.get("context_saved")):
+            raise LifecycleError("publication, main synchronization, and saved context are required")
         context_path = unit.get("context_path")
         if not context_path:
             raise LifecycleError("saved context readback is unavailable")
@@ -698,6 +709,9 @@ class ChatLifecycle:
             raise CleanupError("cleanup receipt repository does not match the work unit")
         if Path(receipt["worktree"]).resolve() != Path(unit["worktree"]).resolve():
             raise CleanupError("cleanup receipt worktree does not match the work unit")
+        direct = unit["delivery"].get("direct_commit")
+        if direct and direct != receipt["head_oid"]:
+            raise CleanupError("cleanup receipt does not match the direct publication")
         if receipt["branch"] != unit["branch"]:
             raise CleanupError("cleanup receipt branch does not match the work unit")
         try:
@@ -738,7 +752,7 @@ class ChatLifecycle:
         branch = unit.get("branch")
         if not repository or not branch or not worktree:
             raise CleanupError("repository path, branch, and worktree are required")
-        if branch in ("main", "master"):
+        if branch in ("main", "master", "release"):
             raise CleanupError("canonical branch cannot be removed")
         for other in self.store.list_units():
             if other["id"] == unit_id or other["cleanup"].get("state") == "branch_removed":
@@ -775,6 +789,8 @@ class ChatLifecycle:
             if git.branch_ahead(repository, branch):
                 raise CleanupError("branch has local-only commits")
             current_head = _full_oid(git.head(worktree))
+            if unit["delivery"].get("direct_commit") not in (None, current_head):
+                raise CleanupError("worktree HEAD differs from the direct publication")
             branch_head = getattr(git, "branch_head", None)
             if branch_head is None or _full_oid(branch_head(repository, branch)) != current_head:
                 raise CleanupError("worktree and branch HEAD identities do not match")
@@ -907,7 +923,9 @@ class GitWorktree:
         # origin/main ref can lag behind the actual publication and would
         # incorrectly permit a branch with local-only commits.
         advertised = self._run("ls-remote", "origin", "refs/heads/main")
-        remote_oid = (advertised.split()[0] if advertised else "")
+        matches = [line.split("\t", 1)[0] for line in advertised.splitlines()
+                   if line.endswith("\trefs/heads/main")]
+        remote_oid = matches[0] if len(matches) == 1 else ""
         try:
             remote_oid = _full_oid(remote_oid)
         except LifecycleError as exc:

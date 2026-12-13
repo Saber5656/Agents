@@ -411,7 +411,7 @@ def _codex_argv(codex_bin: str, prompt: str, state_root: Path) -> list[str]:
         "--disable", "browser_use", "--disable", "computer_use", "--disable", "image_generation",
         "-m", MODEL, "-c", 'model_reasoning_effort="max"',
         "-c", 'approval_policy="never"',
-        "-c", "skills.max_context_tokens=1", "-c", "project_doc_max_bytes=0", prompt,
+        "-c", "skills.include_instructions=false", "-c", "project_doc_max_bytes=0", prompt,
     ]
 
 

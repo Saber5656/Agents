@@ -1,27 +1,37 @@
-# Agents repository delivery
+# Delivery by task and release
 
-This policy applies to `Saber5656/Agents`. It records the user direction of
-2026-09-08 and takes precedence over generic skill defaults for this repository.
+This is the default for projects adopting the two-branch workflow. It authorizes
+the coordinator to publish reviewed work to `Saber5656/Agents`. Elsewhere verify
+the project's instructions, destination, authorization and enforced rules first.
+A task assignment to a worker grants no remote writes.
 
-- Split changes into the smallest independently reversible units of intent.
-- Review every unit before committing. Reproduce and repair adopted findings,
-  run affected checks, and record every finding disposition and evidence in Vault.
-- The coordinating agent integrates reviewed changes into clean `main`
-  and pushes directly to the verified existing origin without force. Preserve
-  concurrent work; reconcile remote advancement before pushing. Read back the
-  exact remote commit and check applicable CI after publication.
-- A PR is optional here. If used, inspect current agent and human reviews before
-  merging. Do not ignore outstanding findings. Fix accepted findings and record
-  the evidence for rejected findings before resolving them and merging.
-- Direct push does not remove review, testing, public-content inspection,
-  deployment, actual acceptance, main synchronization or chat cleanup duties.
-- This is repository-specific authorization. It does not authorize default-branch
-  writes elsewhere, bypass protection, alter credentials or rewrite public history.
+## Finish a task
 
-The coordinator owns publication, PR state, branch cleanup and GitHub messages.
-A bounded `harness delegate` assignment returns evidence and any uncommitted
-changes for the lead to review and commit. An App worker stays in its assigned
-worktree and follows its assigned scope. A worker assigned a local commit
-returns the reviewed commit and checks. Neither route gives a worker authority
-to push `main` or act on another unit. Keep original PR and commit evidence
-linked to each Issue when delivering a later repair directly.
+1. Start a local worktree and task branch at the fetched `origin/main` commit.
+   Keep the implementation, targeted tests and pre-commit review together.
+2. Before publishing, inspect every outgoing commit and diff for scope, private
+   paths and secrets. Run local static checks on the exact candidate (for Agents,
+   `python3 -m harness.delivery check-main --repo . --base "$base" --head "$head"`
+   and the relevant linters). The push itself has no CI or full-suite gate.
+3. Verify the fetch and push destinations and the current remote base. Push the
+   reviewed task commit directly to `refs/heads/main`, fast-forward only. If main has
+   advanced, reconcile in the task worktree and recheck the resulting change.
+   No remote task branch or task PR is needed.
+4. Read back remote main, fast-forward the canonical checkout while preserving
+   local work and record the published SHA. Reconcile an uncertain result before
+   retrying. This completes source delivery. Verify installation or deployment
+   separately when it is part of the requested outcome.
+5. The coordinator retires authorized task worktrees and branches only after
+   verifying integration. Preserve active or dirty work and both long-lived refs.
+
+## Promote a batch
+
+Only a release request starts promotion. Create or reuse one open PR from this
+repository's `main` to `release`. Check the exact revisions, current CI and
+review findings. For Agents require `release-source`, `tests` and `dashboard`
+from GitHub Actions. If main changes, evaluate the new diff and wait for its
+checks. Resolve findings on main through the same task path.
+
+Merge with a merge commit and verify the resulting `release` revision. Keep both
+branches, never copy the release merge back to main. A promotion alone does not
+deploy the product. See [commands and rules](../docs/git-delivery.md).
