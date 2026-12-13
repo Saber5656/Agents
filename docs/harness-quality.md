@@ -139,3 +139,48 @@ directory. A wrong answer exits 1 and a failed provider call exits 2.
 capacity, has no fallback and is excluded from validation and CI. It provides
 a small, repeatable check of the route. Use project-specific tests to judge
 real deliverables.
+
+## Inspect a task and compare two outcomes
+
+Run `python3 -m harness status --json`. Supply `--lifecycle PATH` to check
+a chat registry. Omitting it skips chat reconciliation, including unlinked
+work units. For running work the latest linked
+service job takes precedence over task edits. A non-running job, an absent
+timestamp, a future timestamp or an update older than 24 hours yields
+`activity_unconfirmed`. Inspect the worker and any existing effects before
+retrying. Recent records do not establish that a process is still alive.
+The dashboard uses the same observation time. The stored task is unchanged.
+
+For a delivery, inspect each task's `verification_gaps` and evidence links.
+Acceptance checks, completion records and publication receipts have distinct
+roles. Top-level `delivery_verified` covers all tasks and requirements in the
+snapshot. Overall `complete` also accounts for pending or unreadable requested
+chat operations. Neither flag independently evaluates the artifact's quality.
+
+For repeated work, save two private JSON records like the following. Fix
+the input and check definitions before running both versions. Use the same
+input digest and versioned check names. Inspect the referenced artifacts
+and evidence directly. Use only visible actions and observed counts.
+
+```json
+{
+  "task": "status",
+  "input_id": "fixture-v1",
+  "agent": "local runner",
+  "artifact": "status.json",
+  "checks": {
+    "stale-running-v1": {"passed": true, "evidence": "test.log"}
+  },
+  "actions": [{"action": "Checked the stale task", "evidence": "test.log"}],
+  "interventions": 0,
+  "retries": 1
+}
+```
+
+Run `python3 -m harness.compare before.json after.json`. Read regressions and
+remaining failures first. The command exits 1 for either, 2 for invalid input
+and 0 when every candidate check passes. Numeric differences are after minus
+before. Omit unavailable metrics (`interventions`, `retries`, `elapsed_seconds`,
+`input_tokens`, `cached_input_tokens`, `output_tokens`). Missing differences
+remain null. This compares recorded observations and cannot authenticate
+evidence or attribute a change to an individual action. Keep reports private.
