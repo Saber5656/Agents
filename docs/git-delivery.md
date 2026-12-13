@@ -21,7 +21,7 @@ actionlint
 test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$base"
 git --no-replace-objects merge-base --is-ancestor "$base" "$head"
 git -c remote.origin.mirror=false push --force-with-lease="refs/heads/main:$base" \
-  --no-follow-tags --recurse-submodules=no origin "$head:refs/heads/main"
+  --no-follow-tags --recurse-submodules=no origin "${head}:refs/heads/main"
 test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$head"
 python3 -m harness.delivery sync --repo "$AGENTS_ROOT" --remote "$verified_url" --merge-sha "$head"
 ```
