@@ -1,0 +1,46 @@
+# Directing movement and music across cuts
+
+Use this for a new film or to diagnose an existing one. Stay within the request. In a retrospective, compare the target to the exports, source takes, edit decisions and audio stems that exist. Group versions of one work together. Record timestamps, observed differences, likely causes, alternatives and a test for each fix. Disclose sampling and playback limits. Leave the films untouched unless asked to edit them. For silent work, substitute a timing map of pauses and accents in the outline, agree on boards and timing together, and review the full silent animatic. Omit music and audio checks throughout unless audio is requested. For sound-only accompaniment, use the planned sound design instead of a song.
+
+## Review 1 — timed outline
+
+1. Extract known choices. Ask only for missing decisions with real consequences, such as the ending, the moment the audience should remember, movement versus graphic cuts, a required song, or the intended silence. Offer a specific recommendation and its tradeoff. Write down delegated choices. Treat reference posts as evidence about a technique.
+2. Work backwards from the target. Isolate the active picture in a recording. Inspect at speed where possible, then sample before, during and after one hard movement. Describe the observable change, e.g. a planted foot stays fixed while the hips pass over it. Define the equivalent test in the new piece. When sound is in scope, check the original audio separately if available.
+3. Map the entire running time. Start with 2–3 second story beats. Subdivide fast contact and mark internal changes within long takes. A beat may span several edits or share a shot. Use contiguous half-open output frame intervals derived from shared absolute boundaries. See [timing](production.md#timing). Check the last end against the agreed duration. Track variable-rate source timestamps separately.
+4. For silence, map pauses and visual accents. For dialogue or effects alone, map entries and tails. When music is requested, propose one musical arc with a recurring idea, changes of instrumentation, breathing space, climax and resolution. Mark a few hard sync points and flexible regions. If a track is supplied, map its actual phrases first. Include the hardest adjacent shots, fallback, feasibility, sharing and costs in the proposal. Show it and wait before producing boards or music.
+
+### Example outline for an original 15-second film at 24 fps
+
+| Beat | Seconds | Frames | Action, camera and handoff | Musical phrase |
+|---|---|---|---|---|
+| B01 | 0–2 | 0–48 | A courier looks right. Follow the gaze to a falling glass seed. | State three notes on keys |
+| B02 | 2–5 | 48–120 | Side view. She pushes off her left foot, runs right and reaches with her right hand. | Add a pulse under the motif |
+| B03 | 5–8 | 120–192 | Cut closer mid-reach. Fingers continue right, close around the seed at frame 156. Elbow yields. | Accent at 6.5 s, retain the decay |
+| B04 | 8–11 | 192–264 | Follow the same elbow down to the soil. The seed glows under the palm. | Thin the pulse, sustain the harmony |
+| B05 | 11–13 | 264–312 | Tilt up with the sprout as her eyes lift. The canopy fills the frame. | Bring back the motif in strings |
+| B06 | 13–15 | 312–360 | Widen through the leaves. She exhales and the light settles. | Resolve, let the last note ring |
+
+Ask for a decision about the story and rhythm. For example, “Keep the quiet ending, or spend the last two seconds revealing a second seed?” Record the reply against this outline version.
+
+## Review 2 — numbered boards and one score
+
+- Establish the visual reference for proportions, face, palette, clothing, props, world scale and light. For each movement draw anticipation, push, passing pose, contact, recoil and recovery as needed. Add breakdowns where support, distance, speed, rotation or visibility changes. Track the centre of mass, planted foot, hand, gaze, screen direction and camera independently. Show how two distant subjects close the gap.
+- Batch related poses on a clean sheet if that helps consistency. Start small, e.g. 2×3 or 3×3. Increase density only while hands and faces stay legible at the intended crop. Split long scenes into linked sheets. Check actual cell bounds, gutters, order, missing and duplicated poses. Preserve the clean sheet, split to separate lossless cells, inspect them at size and keep numbers on a review copy or beside each cell. Redraw a weak key at sufficient resolution. Enlarging a tiny cell cannot recover missing anatomy.
+- Keep a manifest with version, beat-panel ID, sheet, row/column, pixel crop, file, output frame or exposure range, pose, previous/next ID and sound cue. Use stable IDs such as B03-P04. Check the split against the sheet. Make a boundary strip with the last poses of one shot and the first of the next. Panel count alone says nothing about timing or intermediate motion.
+- Show a timing map for silence or a full audio draft for voice and effects. When music is part of the brief, compose or select one full-length demo. Keep its source, version, duration, phrase boundaries, tempo changes, cue times and tails on the global timeline. Present the numbered sheets and cue map with the playable track when applicable. A written genre description cannot stand in for an audition. Wait for the picture and applicable timing or sound decisions. Record partial approval and return only outstanding changes.
+
+Suggested reply format: `version | beat-panel or time | keep | change | timing or music affected`. Example: `v2 | B03-P04 | same right hand and contact time | lower the elbow | keep the track`.
+
+## Review 3 — full timed animatic
+
+- After review 2, time the panels at varied exposures to the approved timeline. Use a low-cost draft with the entire beginning, ending, transitions and rough effects. Include a short real motion trial across the hardest join with extra frames on each side. A row of stills with dissolves cannot validate the movement. Label placeholders and the limits of the trial.
+- For character travel and contact, animate the body through the path using staged key poses and breakdowns, supported pose or endpoint controls, a rig, or suitably directed footage. Verify actual control support first. Carry the chosen outgoing state into the next shot. Use layered eye, hair, cloth and breathing motion for secondary movement. For a loop test the wrap twice. For a camera flight keep one continuous path, speed curve, parallax and landmark map.
+- Inspect both sides at speed and step through poses around the cut, including several frames before and after. Check direction, speed, scale, pivot, support, occlusion, identity, light and the reaction. If an object covers the lens, show it entering and leaving coherently. Establish the geography again after a deliberate axis change. Reject unexplained jumps, repeated starts, sliding feet and effects hiding a missing movement.
+- Show the whole timed preview with the difficult interval marked. Ask whether movement, timing, intensity and music read together. Wait for explicit acceptance before expanding to final production. If at-speed playback or listening is unavailable, report the checks performed and mark that test unverified. Provide the playable preview and ask the user to judge that exact passage as part of this review. Keep the check pending until verified or expressly waived. If the trial fails, repair that passage and show it in context. Keep the same clock and approved material elsewhere.
+
+## Revisions and final checks
+
+- **Local drawing damage with a valid trajectory** — collect clean guard frames on both sides. Batch the damaged frames in time order with their original frame IDs and context. Split and check every replacement, register the crop, match line weight, colour and grain, composite only the affected region, preserve frame count and check the guards. Compare at speed and frame by frame.
+- **Wrong trajectory across a cut** — reconstruct the missing transfer, rotation or landing with the adjacent poses. Reblock both sides if needed. Use interpolation only for compatible small changes after checking occlusion. Keep the agreed slot when possible. A story change returns to review 1, a new pose design or song to 2, a new rhythm to 3. Recheck dependent changes and retain unaffected approvals.
+- **Fragmented sound** — trace source offsets and speed first. A single music file can still sound broken by abrupt gain moves, repeated drops or competing clip audio. Mute generated clip music by default, audition needed production sound separately and maintain separate dialogue, ambience, effects and score tracks. Carry room tone and tails across cuts. Shape ducking over musical phrases. Preserve the approved track, start sample and cue positions on picture-only fixes. Move only affected effects. If duration must change, map the downstream cues and agree on the changed timing before re-editing.
+- For audio projects, listen to any score alone, then the full mix at normal speed through the whole film, including both sides of edits. Compare level-matched alternatives if uncertain. Recheck the encoded master using [delivery checks](production.md#delivery). Sync and loudness measurements cannot establish musical coherence. Report what was heard and any listening limits.

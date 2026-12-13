@@ -1,4 +1,4 @@
 interface:
   display_name: "AI Video Production Map"
-  short_description: "Choose and verify AI video tools and costs"
-  default_prompt: "Use $ai-video-stack to plan a short film and check the required connections and costs."
+  short_description: "Plan shots, music, reviews and video tools"
+  default_prompt: "Use $ai-video-stack to plan a film in timed beats, check feasibility and costs, and show the outline for review."

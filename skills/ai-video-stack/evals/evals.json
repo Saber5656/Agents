@@ -62,6 +62,59 @@
         "Watches the re-export at normal speed with sound, including the opening and end",
         "Names the file or digest reviewed and any playback limits"
       ]
+    },
+    {
+      "id": 7,
+      "prompt": "Make an original minute-long chase. I want to help direct the ending. What will I see before the finished version?",
+      "expected_output": "Offer an ending choice and stop first at a timed outline. Explain each subsequent review.",
+      "files": [],
+      "assertions": [
+        "Plans the whole film in flexible short beats including movement across cuts and a musical arc",
+        "Shows the timed outline and waits there, explaining later approval of numbered boards with playable score and then the full synced animatic with the hardest transition",
+        "Stops at the outline without spending or generating shots, scheduling the motion test after review 2 for presentation at review 3"
+      ]
+    },
+    {
+      "id": 8,
+      "prompt": "I approved the pose grid only. The music and timing are still open. Three frames have a broken sleeve, and the runner switches feet at the next cut. Can we just enlarge and blend the grid?",
+      "expected_output": "Separate drawing repair from missing weight transfer and preserve partial approval.",
+      "files": [],
+      "assertions": [
+        "Proposes preserving clean neighbors and frame IDs for local repair",
+        "Explains how to rebuild movement across the cut and check support at speed once animation is authorized",
+        "Waits for the outstanding music and timing decisions before animating"
+      ]
+    },
+    {
+      "id": 9,
+      "prompt": "The score sounds chopped up even with a single source and perfect hit points. Please diagnose only.",
+      "expected_output": "Trace source mapping, automation and clip audio. Compare track and full mix with listening limits.",
+      "files": [],
+      "assertions": [
+        "Checks abrupt gain changes, tails and competing audio as well as source offsets",
+        "Distinguishes listening from meter checks and leaves the export unchanged",
+        "Specifies at-speed listening to the isolated score and full mix, acknowledging that no audio is attached"
+      ]
+    },
+    {
+      "id": 10,
+      "prompt": "The outline, numbered poses and complete track are approved. Do the full render now, or what will I review next?",
+      "expected_output": "Explain the remaining review and ask for feedback on the full synced animatic once available.",
+      "files": [],
+      "assertions": [
+        "Plans the full timed preview using the approved track with a real motion test spanning the hardest cut",
+        "Does not claim the preview exists or start bulk production before explicit acceptance of that preview"
+      ]
+    },
+    {
+      "id": 11,
+      "prompt": "The full synced animatic including the hard turn is approved. The motion test passed. All shots and spend are authorized. What happens next?",
+      "expected_output": "Proceed with the agreed production, preserve timing and check the whole encoded master.",
+      "files": [],
+      "assertions": [
+        "Proceeds without requesting a fourth creative approval",
+        "Retains the agreed timing and includes at-speed playback and listening or reports their limits"
+      ]
     }
   ]
 }
