@@ -484,6 +484,48 @@ class LifecycleTests(unittest.TestCase):
             self.chat.handoff("wu-1", "new scope", self.backend)
         self.assertFalse(self.backend.send_calls)
 
+    def test_release_is_never_registered_for_cleanup(self):
+        with self.assertRaises(LifecycleError):
+            self.registry.register("release", purpose="preserve", repository="org/repo",
+                                   project_id=None, host_id="host", base_oid=self.base,
+                                   worktree=self.worktree, branch="release")
+
+    def test_direct_delivery_requires_verified_head_sync_and_saved_context(self):
+        context = self.vault / "context.json"
+        context.write_text("evidence")
+        git = FakeGit(self.repo, self.worktree)
+        for synced, saved in ((False, True), (True, False)):
+            self.registry.set_delivery("wu-1", direct_commit=git.head_oid,
+                                       main_synced=synced, context_saved=saved)
+            with self.assertRaises(LifecycleError):
+                self.chat.cleanup("wu-1", git)
+        self.registry.set_delivery("wu-1", direct_commit=git.head_oid,
+                                   main_synced=True, context_saved=True)
+        delivery = self.registry.get("wu-1")["delivery"]
+        self.assertFalse(delivery["merged"])
+        self.assertIsNone(delivery["merge_commit"])
+        self.assertEqual(delivery["direct_commit"], git.head_oid)
+        git.head_oid = "c" * 40
+        with self.assertRaises(CleanupError):
+            self.chat.cleanup("wu-1", git)
+        self.assertFalse(git.removed)
+        git.head_oid = delivery["direct_commit"]
+        self.assertEqual(self.chat.cleanup("wu-1", git)["state"], "branch_removed")
+
+    def test_conflicting_or_invalid_delivery_facts_are_rejected(self):
+        for options in ({"direct_commit": "main"}, {"direct_commit": self.base},
+                        {"direct_commit": "d" * 40, "merged": True},
+                        {"direct_commit": "d" * 40, "merge_commit": "b" * 40}):
+            with self.assertRaises(LifecycleError):
+                self.registry.set_delivery("wu-1", main_synced=True, context_saved=True, **options)
+
+    def test_remote_cleanup_readback_rejects_a_tag_that_only_looks_like_main(self):
+        git = GitWorktree(self.repo)
+        with mock.patch.object(git, "_run", return_value=self.base + "\trefs/tags/x/refs/heads/main"), \
+             mock.patch("harness.lifecycle.subprocess.run", return_value=mock.Mock(returncode=0)):
+            with self.assertRaises(CleanupError):
+                git.branch_ahead(self.repo, "task")
+
     def test_archive_requires_delivery_context_and_remote_identity_then_unarchive_restores(self):
         self.chat.create("wu-1", "initial", self.backend)
         with self.assertRaises(LifecycleError):

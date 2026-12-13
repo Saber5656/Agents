@@ -2,7 +2,7 @@
 
 `harness.lifecycle` keeps the local record for one work unit and coordinates
 three reversible boundaries: creating or handing off a Codex App chat,
-archiving the completed chat, and disposing of its merged Git worktree. The
+archiving the completed chat, and disposing of its delivered Git worktree. The
 module uses only the Python standard library. A caller supplies the supported
 App backend adapter; a local record is never treated as proof that a remote
 operation succeeded.
@@ -99,8 +99,10 @@ Honor the user's scope for App creation and messaging.
 
 ## Archive and restore
 
-Before archive, call `set_delivery()` with verified merge, main synchronization,
-and context-save results. The context path must exist inside the configured
+Record direct publication with `set_delivery(unit_id, direct_commit=head_oid,
+main_synced=True, context_saved=True)` after remote readback and synchronization.
+Use `merged=True` for a verified merge. A task can complete without a release PR.
+Archive requires publication, synchronized main and saved context. The context path must exist inside the configured
 Vault. The archive operation reads the actual ready thread, rejects a running
 turn or a different task scope, archives it, and reads it back as archived.
 Interrupted turns, unresolved handoffs and unknown readiness also prevent
@@ -114,8 +116,9 @@ references remain in the registry.
 
 ## Worktree cleanup
 
-`cleanup()` is available only after merge, main synchronization, and context
-save. It verifies the canonical checkout and target worktree from `git
+`cleanup()` protects main, master and release. It requires publication, main
+synchronization and saved context. A directly published worktree must still
+point at the exact published commit. It verifies the canonical checkout and target worktree from `git
 worktree list`, a clean status including ignored files, no local-only commits,
 no active writer, no other worktree using the branch, and no other unfinished
 work unit referencing the path or branch. It calls `git worktree remove` and

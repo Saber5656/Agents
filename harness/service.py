@@ -1516,7 +1516,8 @@ class ServiceStore:
                 return {"status": "needs_verification", "job_id": job_id,
                         "verification_error": str(exc)}
             if resumed is not None:
-                if resumed.get("status") in {"failed", "incomplete"}:
+                if (resumed.get("status") in {"failed", "incomplete"}
+                        and resumed.get("stage") != "push_unknown"):
                     sha = resumed.get("published_sha", "unknown")
                     diagnostic = (f"publication receipt {resumed.get('status')} for published SHA {sha}; "
                                   f"receipt generation {self._publication_receipt_path(job).name} requires repair")
@@ -1763,7 +1764,12 @@ class ServiceStore:
         if receipt.is_symlink() or not receipt.is_file():
             return None
         state = _read_json(receipt)
-        if state.get("status") not in {"pending", "failed", "incomplete", "published", "success"} or not state.get("published_sha"):
+        # Older receipts recorded the local fast-forward before attempting a push.
+        interrupted_push = (state.get("stage") in {"push_unknown", "main_synced"}
+                            and state.get("status") == "incomplete" and state.get("task_head"))
+        if not interrupted_push and (
+                state.get("status") not in {"pending", "failed", "incomplete", "published", "success"}
+                or not state.get("published_sha")):
             return None
         files = state.get("files") or proposal.get("files")
         base = state.get("base") or proposal.get("immutable_base")

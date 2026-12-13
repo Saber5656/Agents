@@ -172,7 +172,11 @@ def _privacy_history(root: Path, base: str, head: str, files: list[str]) -> None
     """
     commits = _out(root, "rev-list", "--reverse", f"{base}..{head}").splitlines()
     for commit in commits:
-        diff = _run(root, "show", "--format=", "--binary", "--no-renames", commit).stdout
+        patch = _run(root, "show", "--format=", "--binary", "--no-renames", "--diff-filter=d",
+                     "--diff-merges=first-parent", "--no-color", "--no-ext-diff", "--no-textconv",
+                     "--unified=0", "--output-indicator-old=-", "--output-indicator-new=+",
+                     commit).stdout
+        diff = b"\n".join(line for line in patch.split(b"\n") if not line.startswith(b"-"))
         message = _run(root, "show", "-s", "--format=fuller", commit).stdout
         if (not _is_privacy_safe(Path(f"commit-{commit}"), diff)
                 or not _is_privacy_safe(Path(f"commit-message-{commit}"), message)):
@@ -301,24 +305,25 @@ def _remote_sha(canonical: Path) -> str | None:
         return None
     if result.returncode:
         return None
-    line = result.stdout.decode("utf-8", "replace").splitlines()
-    if not line:
-        return None
-    value = line[0].split("\t", 1)[0]
-    return value if _OID.fullmatch(value) else None
+    matches = [line.removesuffix("\trefs/heads/main")
+               for line in result.stdout.decode("utf-8", "replace").splitlines()
+               if line.endswith("\trefs/heads/main")]
+    return matches[0] if len(matches) == 1 and _OID.fullmatch(matches[0]) else None
 
 
-def _remote_matches(canonical: Path, expected: str) -> bool:
-    actuals = [_out(canonical, "remote", "get-url", "origin"), _out(canonical, "remote", "get-url", "--push", "origin")]
+def _remote_matches(checkout: Path, expected: str) -> bool:
+    fetch = _out(checkout, "remote", "get-url", "--all", "origin").splitlines()
+    push = _out(checkout, "remote", "get-url", "--push", "--all", "origin").splitlines()
+
     def same(actual: str) -> bool:
-        if actual == expected:
+        if actual == expected and _is_nonlocal_remote(expected):
             return True
-        if expected.startswith("file://"):
-            return os.path.realpath(actual.removeprefix("file://")) == os.path.realpath(expected.removeprefix("file://"))
-        if "://" not in expected and "://" not in actual:
-            return os.path.realpath(actual) == os.path.realpath(expected)
-        return False
-    return all(same(actual) for actual in actuals)
+        paths = [value.removeprefix("file://") for value in (actual, expected)]
+        if any(_is_nonlocal_remote(path) or ":" in path for path in paths):
+            return False
+        return (checkout / paths[0]).resolve() == Path(paths[1]).resolve()
+
+    return len(fetch) == len(push) == 1 and same(fetch[0]) and same(push[0])
 
 
 def _within(root: Path, path: Path) -> bool:
@@ -375,8 +380,8 @@ def _github_ci_status(repository: str, remote: str, sha: str) -> str:
     """Observe workflow/check state for a real GitHub remote.
 
     Local bare remotes are explicit test adapters and have no GitHub workflow
-    service. A real remote with workflows requires an observed successful
-    check set; missing, pending, or failed checks remain incomplete.
+    service. The Agents repository runs validation on release PRs only.
+    A required check on main still takes precedence over that policy.
     """
     # A scp-style SSH URL has no ``://``.  Only the explicit production
     # allowlist may reach the GitHub observer; local fixtures remain outside
@@ -389,13 +394,18 @@ def _github_ci_status(repository: str, remote: str, sha: str) -> str:
     try:
         from .delivery import GitHub
         github = GitHub(repository)
-        workflows = github.api("actions/workflows?per_page=100")
-        if not isinstance(workflows, dict) or int(workflows.get("total_count", 0)) == 0:
-            return "not_configured"
+        required = github.required_checks("main")
+        if not isinstance(required, list):
+            return "pending"
+        if not required:
+            if repository == "Saber5656/Agents":
+                return "not_configured"
+            workflows = github.api("actions/workflows?per_page=100")
+            if workflows.get("total_count") == 0:
+                return "not_configured"
         runs = github.check_runs(sha)
         if not isinstance(runs, list) or not runs:
             return "pending"
-        required = github.required_checks("main")
         by_name = {}
         for run in runs:
             if not isinstance(run, dict):
@@ -460,6 +470,115 @@ def _read_json(path: Path) -> dict[str, Any]:
     return value
 
 
+def _canonical_head(canonical: Path, files: list[str]) -> str:
+    if (not canonical.is_dir()
+            or Path(_out(canonical, "rev-parse", "--show-toplevel")).resolve() != canonical
+            or _out(canonical, "branch", "--show-current") != "main"):
+        raise PublicationError("canonical checkout must own main")
+    if _status_overlaps(_status(canonical), files):
+        raise PublicationError("canonical checkout overlaps selected files")
+    return _out(canonical, "rev-parse", "HEAD")
+
+
+def _task_branch(canonical: Path, worktree: Path) -> str:
+    if (not worktree.is_dir() or worktree == canonical
+            or Path(_out(worktree, "rev-parse", "--show-toplevel")).resolve() != worktree
+            or _out(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")
+            != _out(canonical, "rev-parse", "--path-format=absolute", "--git-common-dir")):
+        raise PublicationError("task worktree must belong to the canonical repository")
+    branch = _out(worktree, "branch", "--show-current")
+    if branch in {"", "main", "master", "release"}:
+        raise PublicationError("task worktree must own a task branch")
+    return branch
+
+
+def _finish_publication(canonical: Path, worktree: Path, receipt: Path,
+                        state: dict[str, Any], spec: dict[str, Any]) -> dict[str, Any]:
+    base, task_head, files = spec["immutable_base"], state.get("task_head"), state["files"]
+    remote = spec["remote"]
+    if not isinstance(task_head, str) or not _OID.fullmatch(task_head) or task_head == base:
+        raise PublicationError("receipt lacks a valid task commit")
+    current = _canonical_head(canonical, files)
+    branch = _task_branch(canonical, worktree)
+    if branch != state.get("task_branch", branch) or _out(worktree, "rev-parse", "HEAD") != task_head:
+        raise PublicationError("task worktree no longer owns the receipt commit")
+    if not _remote_matches(canonical, remote) or not _remote_matches(worktree, remote):
+        raise PublicationError("configured origin does not match explicit remote")
+    if _run(worktree, "merge-base", "--is-ancestor", base, task_head, check=False).returncode:
+        raise PublicationError("receipt commit is not based on immutable base")
+    advanced = current not in {base, task_head}
+    if advanced and _run(canonical, "merge-base", "--is-ancestor", task_head, current, check=False).returncode:
+        raise PublicationError("canonical main moved from immutable base")
+
+    from .delivery import DeliveryError, static_checks
+    _privacy_history(worktree, base, task_head, files)
+    try:
+        static_checks(worktree, base, task_head)
+    except DeliveryError as exc:
+        raise PublicationError("local static checks failed") from exc
+
+    expected_remote = current if advanced else task_head
+    remote_head = _remote_sha(worktree)
+    confirmed = state.get("stage") in {"remote_published", "pushed"} or (
+        state.get("stage") == "main_synced" and state.get("published_sha") == task_head
+    )
+    if remote_head != expected_remote:
+        if not confirmed and not advanced and remote_head == base:
+            # Record uncertainty before attempting the only remote mutation.
+            state.update({"stage": "push_unknown", "status": "incomplete",
+                          "reason": "push outcome could not be reconciled"})
+            _save(receipt, state)
+            if (_canonical_head(canonical, files) != current
+                    or _task_branch(canonical, worktree) != branch
+                    or _out(worktree, "rev-parse", "HEAD") != task_head):
+                raise PublicationError("checkout ownership changed before push")
+            if not _remote_matches(canonical, remote) or not _remote_matches(worktree, remote):
+                raise PublicationError("configured origin does not match explicit remote")
+            remote_head = _remote_sha(worktree)
+            if remote_head == base:
+                try:
+                    # Both OIDs are fixed and their ancestry was checked. The
+                    # exact lease rejects even a deletion or rewind during send.
+                    _run(worktree, "-c", "remote.origin.mirror=false", "push",
+                         f"--force-with-lease=refs/heads/main:{base}",
+                         "--no-follow-tags", "--recurse-submodules=no", "origin",
+                         f"{task_head}:refs/heads/main", timeout=120)
+                except PublicationError:
+                    pass
+                if not _remote_matches(worktree, remote):
+                    raise PublicationError("configured origin does not match explicit remote")
+                remote_head = _remote_sha(worktree)
+        if remote_head != expected_remote:
+            if not confirmed:
+                state["stage"] = "push_unknown"
+            state.update({"status": "incomplete", "reason": "remote did not read back expected commit"})
+            _save(receipt, state)
+            return state
+
+    if current == base:
+        state.update({"stage": "remote_published", "status": "incomplete",
+                      "published_sha": task_head})
+        _save(receipt, state)
+        if _canonical_head(canonical, files) != base:
+            raise PublicationError("canonical main moved before merge")
+        if not _remote_matches(canonical, remote) or not _remote_matches(worktree, remote):
+            raise PublicationError("configured origin does not match explicit remote")
+        _run(canonical, "merge", "--ff-only", task_head)
+        if _canonical_head(canonical, files) != task_head:
+            raise PublicationError("canonical main did not sync to the published commit")
+    state.update({"stage": "main_synced", "main_sha": expected_remote, "published_sha": task_head,
+                  "canonical_dirty_after": _status(canonical)})
+    state.pop("reason", None)
+    _save(receipt, state)
+    ci_state = (_ci_status(spec.get("ci"), task_head, spec.get("ci_observer"))
+                if spec.get("ci") is not None or spec.get("ci_observer") is not None
+                else _github_ci_status(spec["repository"], spec["remote"], task_head))
+    state.update({"stage": "pushed", "ci": ci_state,
+                  "status": "published" if ci_state in {"not_configured", "success"} else ci_state})
+    _save(receipt, state)
+    return state
+
+
 def publish_scoped(spec: dict[str, Any]) -> dict[str, Any]:
     """Publish one reviewed selected-file unit and return a durable outcome.
 
@@ -510,10 +629,7 @@ def publish_scoped(spec: dict[str, Any]) -> dict[str, Any]:
                 published = existing.get("published_sha")
                 if not isinstance(published, str) or not _OID.fullmatch(published):
                     raise PublicationError("published receipt lacks a valid commit identity")
-                if (not canonical.is_dir() or _out(canonical, "branch", "--show-current") != "main"
-                        or _status_overlaps(_status(canonical), existing.get("files", files))):
-                    raise PublicationError("published receipt canonical checkout no longer verifies")
-                local_head = _out(canonical, "rev-parse", "HEAD")
+                local_head = _canonical_head(canonical, files)
                 if (not _remote_matches(canonical, spec["remote"])
                         or (_run(canonical, "merge-base", "--is-ancestor", published, local_head, check=False).returncode
                             if local_head != published else 0)):
@@ -539,68 +655,24 @@ def publish_scoped(spec: dict[str, Any]) -> dict[str, Any]:
         state["diff_digest"] = spec["diff_digest"]
         _save(receipt, state)
 
-        # A receipt that reached main sync is already past the preimage CAS.
-        # On restart, re-check the recorded commit and remote before touching
-        # any task worktree; this is what makes a pending CI receipt resumable.
-        resume_head = state.get("task_head") if state.get("stage") in {"main_synced", "pushed", "push_unknown"} else None
-        if resume_head:
-            if not canonical.is_dir():
-                raise PublicationError("canonical checkout is unavailable for receipt recovery")
-            if (_out(canonical, "branch", "--show-current") != "main"
-                    or _status_overlaps(_status(canonical), state.get("files", files))):
-                raise PublicationError("canonical checkout is unavailable for receipt recovery")
-            if not _remote_matches(canonical, spec["remote"]):
-                raise PublicationError("configured origin no longer matches explicit remote")
-            canonical_head = _out(canonical, "rev-parse", "HEAD")
-            advanced_main = canonical_head != resume_head
-            if advanced_main and _run(canonical, "merge-base", "--is-ancestor", resume_head, canonical_head, check=False).returncode:
-                raise PublicationError("receipt commit is not an ancestor of canonical main")
-            remote_sha = _remote_sha(canonical)
-            if advanced_main:
-                if remote_sha != canonical_head:
-                    state.update({"status": "incomplete", "stage": "push_unknown", "published_sha": resume_head, "reason": "canonical main advanced but remote readback is not synchronized"})
-                    _save(receipt, state)
-                    return state
-            elif remote_sha != resume_head:
-                try:
-                    _run(canonical, "push", "origin", "main", timeout=120)
-                except PublicationError:
-                    remote_sha = _remote_sha(canonical)
-                    if remote_sha != resume_head:
-                        state.update({"status": "incomplete", "stage": "push_unknown", "published_sha": resume_head, "reason": "push outcome could not be reconciled"})
-                        _save(receipt, state)
-                        return state
-            expected_remote = canonical_head if advanced_main else resume_head
-            if _remote_sha(canonical) != expected_remote:
-                state.update({"status": "incomplete", "stage": "push_unknown", "published_sha": resume_head, "reason": "remote did not read back expected commit"})
-                _save(receipt, state)
-                return state
-            ci_state = (_ci_status(spec.get("ci"), resume_head, spec.get("ci_observer"))
-                        if spec.get("ci") is not None or spec.get("ci_observer") is not None
-                        else _github_ci_status(spec["repository"], spec["remote"], resume_head))
-            state.update({"stage": "pushed", "published_sha": resume_head, "ci": ci_state, "status": "published" if ci_state in {"not_configured", "success"} else ci_state})
-            _save(receipt, state)
-            return state
+        if state.get("stage") in {"main_synced", "pushed", "push_unknown", "remote_published"}:
+            return _finish_publication(canonical, worktree, receipt, state, spec)
 
-        if not canonical.is_dir() or not worktree.is_dir():
-            raise PublicationError("canonical checkout or task worktree is missing")
-        if canonical == worktree:
-            raise PublicationError("canonical checkout and task worktree must be distinct")
+        canonical_head = _canonical_head(canonical, files)
+        branch = _task_branch(canonical, worktree)
+        if branch != state.setdefault("task_branch", branch):
+            raise PublicationError("task worktree changed branches")
         for name in files:
             if not _within(worktree, worktree / name) or (canonical / name).is_symlink() or (worktree / name).is_symlink():
                 raise PublicationError("selected file escapes its checkout")
-        if _out(canonical, "branch", "--show-current") != "main" or _out(worktree, "branch", "--show-current") in {"", "main", "master"}:
-            raise PublicationError("canonical checkout must be main and task worktree must be a task branch")
-        canonical_dirty = _status(canonical)
-        if _status_overlaps(canonical_dirty, files):
-            raise PublicationError("canonical checkout overlaps selected files")
-        state["canonical_dirty_before"] = canonical_dirty
+        state["canonical_dirty_before"] = _status(canonical)
         _save(receipt, state)
-        if not _remote_matches(canonical, spec["remote"]):
+        if (not _remote_matches(canonical, spec["remote"])
+                or not _remote_matches(worktree, spec["remote"])):
             raise PublicationError("configured origin does not match explicit remote")
-        if not _run(canonical, "cat-file", "-e", f"{spec['immutable_base']}^{{commit}}", check=False).returncode == 0:
+        base_commit = _run(canonical, "rev-parse", "--verify", f"{spec['immutable_base']}^{{commit}}", check=False)
+        if base_commit.returncode or base_commit.stdout.decode().strip() != spec["immutable_base"]:
             raise PublicationError("immutable base is not a commit in canonical checkout")
-        canonical_head = _out(canonical, "rev-parse", "HEAD")
         resumed_commit = state.get("stage") == "committed" and state.get("task_head")
         if canonical_head != spec["immutable_base"] and not (resumed_commit and canonical_head == resumed_commit):
             raise PublicationError("canonical main moved from immutable base")
@@ -654,56 +726,19 @@ def publish_scoped(spec: dict[str, Any]) -> dict[str, Any]:
             task_head = _out(worktree, "rev-parse", "HEAD")
             if selected_diff_digest(worktree, spec["immutable_base"], files) != spec["diff_digest"]:
                 raise PublicationError("committed selected content differs from reviewed diff")
-            committed_changes = _names(worktree, "diff", "--name-only", "-z", spec["immutable_base"], "--")
-            if any(name not in files for name in committed_changes):
-                raise PublicationError("commit included an unselected file")
-            state.update({"stage": "committed", "task_head": task_head})
-            _save(receipt, state)
         else:
             task_head = _out(worktree, "rev-parse", "HEAD")
-            if task_head == spec["immutable_base"]:
-                raise PublicationError("selected unit has no changes")
-            state.update({"stage": "committed", "task_head": task_head})
-            _save(receipt, state)
 
-        _privacy_history(worktree, spec["immutable_base"], task_head, files)
-
-        current = _out(canonical, "rev-parse", "HEAD")
-        if current == task_head:
-            pass
-        elif current == spec["immutable_base"]:
-            _run(canonical, "merge", "--ff-only", task_head)
-        else:
-            raise PublicationError("canonical main moved before merge")
-        state.update({"stage": "main_synced", "main_sha": task_head})
+        if task_head == spec["immutable_base"]:
+            raise PublicationError("selected unit has no changes")
+        committed_changes = _names(worktree, "diff", "--name-only", "-z", spec["immutable_base"], task_head, "--")
+        if any(name not in files for name in committed_changes):
+            raise PublicationError("commit included an unselected file")
+        if _names(worktree, "diff", "--name-only", "-z", task_head, "--", *files):
+            raise PublicationError("committed selected content differs from reviewed diff")
+        state.update({"stage": "committed", "task_head": task_head})
         _save(receipt, state)
-
-        remote_sha = _remote_sha(canonical)
-        if remote_sha != task_head:
-            try:
-                _run(canonical, "push", "origin", "main", timeout=120)
-            except PublicationError:
-                remote_sha = _remote_sha(canonical)
-                if remote_sha != task_head:
-                    state.update({"status": "incomplete", "stage": "push_unknown", "published_sha": task_head, "reason": "push outcome could not be reconciled"})
-                    _save(receipt, state)
-                    return state
-        if _remote_sha(canonical) != task_head:
-            state.update({"status": "incomplete", "stage": "push_unknown", "published_sha": task_head, "reason": "remote did not read back expected commit"})
-            _save(receipt, state)
-            return state
-        canonical_dirty_after = _status(canonical)
-        if _status_overlaps(canonical_dirty_after, files):
-            raise PublicationError("canonical checkout overlaps selected files after publication")
-        state.update({"stage": "pushed", "published_sha": task_head,
-                      "canonical_dirty_after": canonical_dirty_after})
-        ci_state = (_ci_status(spec.get("ci"), task_head, spec.get("ci_observer"))
-                    if spec.get("ci") is not None or spec.get("ci_observer") is not None
-                    else _github_ci_status(spec["repository"], spec["remote"], task_head))
-        state["ci"] = ci_state
-        state["status"] = "published" if ci_state in {"not_configured", "success"} else ci_state
-        _save(receipt, state)
-        return state
+        return _finish_publication(canonical, worktree, receipt, state, spec)
 
 
 __all__ = ["PublicationError", "publish_scoped", "selected_diff_digest", "selected_tree_digest"]

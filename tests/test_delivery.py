@@ -309,6 +309,46 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaisesRegex(DeliveryError, 'Secret'):
             public_git_changes(branch, self.base, history_leak)
 
+    def test_public_check_allows_removing_old_paths_and_keeping_existing_context(self):
+        old = '/' + 'home' + '/fixture/old\n'
+        kept = '/' + 'home' + '/fixture/kept\n'
+        (self.repo/'a').write_text(old + kept + 'before\n')
+        git(self.repo,'commit','-am','existing paths')
+        baseline = git(self.repo,'rev-parse','HEAD')
+        (self.repo/'a').write_text(kept + 'after\n')
+        git(self.repo,'commit','-am','remove a historical path')
+        selected = public_git_changes(self.repo, baseline, git(self.repo,'rev-parse','HEAD'))
+        self.assertIn('after', selected)
+        self.assertNotIn(old, selected)
+        self.assertNotIn(kept, selected)
+
+    def test_public_check_handles_removed_filenames_but_rejects_renamed_secrets(self):
+        example = "historical-example"
+        env = {"EXAMPLE_TOKEN": example}
+        (self.repo/example).write_text("old")
+        git(self.repo, "add", example)
+        git(self.repo, "commit", "-m", "previous example")
+        baseline = git(self.repo, "rev-parse", "HEAD")
+        git(self.repo, "rm", example)
+        git(self.repo, "commit", "-m", "retire previous file")
+        cleaned = git(self.repo, "rev-parse", "HEAD")
+        self.assertNotIn(example, public_git_changes(self.repo, baseline, cleaned, env))
+        git(self.repo, "mv", "a", example)
+        git(self.repo, "commit", "-m", "rename another file")
+        with self.assertRaisesRegex(DeliveryError, "Secret"):
+            public_git_changes(self.repo, cleaned, git(self.repo, "rev-parse", "HEAD"), env)
+
+    def test_public_check_inspects_dash_prefixed_messages_and_additions(self):
+        example = '- /' + 'home' + '/fixture/new'
+        git(self.repo,'commit','--allow-empty','-m',example)
+        message = git(self.repo,'rev-parse','HEAD')
+        with self.assertRaisesRegex(DeliveryError, 'Personal home path'):
+            public_git_changes(self.repo, self.base, message)
+        (self.repo/'a').write_text(example)
+        git(self.repo,'commit','-am','new content')
+        with self.assertRaisesRegex(DeliveryError, 'Personal home path'):
+            public_git_changes(self.repo, message, git(self.repo,'rev-parse','HEAD'))
+
     def test_public_git_changes_checks_leaks_removed_in_later_commits(self):
         leak = self.repo / 'leak'
         leak.write_text('/' + 'home' + '/fixture-user/private')
@@ -335,6 +375,26 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaisesRegex(DeliveryError, 'task branch'):
             GitHub('fixture/repository').push_branch(
                 self.repo, 'main', self.base, expected_remote=str(remote), base=self.base)
+
+    def test_push_branch_cannot_send_a_new_local_commit_after_validation(self):
+        from harness import delivery
+        remote = self.root/'remote.git'
+        git(self.root, 'init', '--bare', str(remote))
+        git(self.repo, 'remote', 'add', 'origin', str(remote))
+        git(self.repo, 'switch', '-c', 'task/pin')
+        git(self.repo, 'commit', '--allow-empty', '-m', 'reviewed')
+        reviewed = git(self.repo, 'rev-parse', 'HEAD')
+        original = delivery.command
+
+        def advance(argv, cwd=None):
+            if 'push' in argv:
+                git(self.repo, 'commit', '--allow-empty', '-m', 'later')
+            return original(argv, cwd)
+
+        with patch('harness.delivery.command', side_effect=advance):
+            GitHub('fixture/repository').push_branch(
+                self.repo, 'task/pin', reviewed, expected_remote=str(remote), base=self.base)
+        self.assertEqual(reviewed, git(remote, 'rev-parse', 'refs/heads/task/pin'))
 
     def test_push_branch_preserves_unrelated_dirty_files(self):
         remote = self.root / 'remote.git'; git(self.root, 'init', '--bare', str(remote))

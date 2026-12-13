@@ -105,6 +105,16 @@ def make_spec(canonical, worktree, remote, vault, base, *, ci=None):
     }
 
 
+def resume_via_service(spec):
+    from harness.service import ServiceStore
+    store = mock.Mock()
+    store.tasks.agents_root = spec["canonical_repo"]
+    store._publication_receipt_path.return_value = Path(spec["vault_receipt"])
+    with mock.patch.object(publication, "_authorized_github_remote", return_value=True):
+        return ServiceStore._resume_pending_publication(
+            store, {"workspace": spec["task_worktree"]}, {"repository": spec["repository"]}, spec)
+
+
 def test_publish_selected_files_and_read_back_remote(fixture):
     canonical, worktree, remote, vault, base = fixture
     (worktree / "src" / "selected.txt").write_text("after\n")
@@ -292,7 +302,7 @@ def test_scp_github_remote_is_observed_as_production_not_local():
     github = mock.Mock()
     github.api.side_effect = [{"total_count": 1}, {"total_count": 0}]
     github.check_runs.return_value = [{"name": "test", "conclusion": "SUCCESS"}]
-    github.required_checks.return_value = []
+    github.required_checks.return_value = [{"context": "test", "app_id": None}]
     with mock.patch("harness.delivery.GitHub", return_value=github):
         assert publication._github_ci_status(
             "Saber5656/Agents", "git@github.com:Saber5656/Agents.git", "a" * 40
@@ -566,3 +576,241 @@ def test_ci_resume_rejects_changed_review_decision(fixture):
     changed["review"]["decisions"][0]["decision"] = "reject"
     with pytest.raises(PublicationError, match="different publication unit"):
         publish_scoped(changed)
+
+
+def test_push_uses_reviewed_sha_from_task_before_sync_and_omits_tags(fixture):
+    canonical, worktree, remote, vault, base = fixture
+    git(canonical, "config", "push.followTags", "true")
+    git(canonical, "tag", "-am", "local only", "local-only", base)
+    (worktree / "src" / "selected.txt").write_text("after\n")
+    spec = make_spec(canonical, worktree, remote, vault, base)
+    original = publication._run
+    pushes = []
+
+    def observe(cwd, *args, **kwargs):
+        if "push" in args:
+            pushes.append((cwd, args[-1], git(canonical, "rev-parse", "HEAD")))
+        return original(cwd, *args, **kwargs)
+
+    with mock.patch.object(publication, "_run", side_effect=observe):
+        result = publish_scoped(spec)
+    assert pushes == [(worktree, f"{result['published_sha']}:refs/heads/main", base)]
+    assert git(remote, "for-each-ref", "--format=%(refname)") == "refs/heads/main"
+    assert git(worktree, "branch", "--show-current") == "task/selected"
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_retry_reconciles_interrupted_push_before_canonical_sync(fixture, accepted):
+    canonical, worktree, remote, vault, base = fixture
+    (worktree / "src" / "selected.txt").write_text("after\n")
+    spec = make_spec(canonical, worktree, remote, vault, base)
+    original = publication._run
+
+    def interrupt(cwd, *args, **kwargs):
+        if "push" in args:
+            if accepted:
+                original(cwd, *args, **kwargs)
+            raise KeyboardInterrupt
+        return original(cwd, *args, **kwargs)
+
+    with mock.patch.object(publication, "_run", side_effect=interrupt):
+        with pytest.raises(KeyboardInterrupt):
+            publish_scoped(spec)
+    task_head = git(worktree, "rev-parse", "HEAD")
+    assert git(canonical, "rev-parse", "HEAD") == base
+    assert git(remote, "rev-parse", "refs/heads/main") == (task_head if accepted else base)
+    with mock.patch.object(publication, "_run", wraps=original) as run:
+        resumed = resume_via_service(spec)
+        assert resumed and resumed["published_sha"] == task_head
+    pushes = [call.args for call in run.call_args_list if "push" in call.args]
+    assert len(pushes) == (0 if accepted else 1)
+    if pushes:
+        assert pushes[0][0] == worktree
+        assert pushes[0][-1] == f"{task_head}:refs/heads/main"
+    assert git(canonical, "rev-parse", "HEAD") == task_head
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_failed_or_stale_push_keeps_canonical_at_base(fixture, stale):
+    canonical, worktree, remote, vault, base = fixture
+    (worktree / "src" / "selected.txt").write_text("after\n")
+    spec = make_spec(canonical, worktree, remote, vault, base)
+    if stale:
+        # A rollback remains an ancestor of the task, so a plain push would
+        # succeed even though the advertised main is no longer the base.
+        git(remote, "update-ref", "-d", "refs/heads/main")
+    else:
+        hook = remote / "hooks" / "pre-receive"
+        hook.write_text("#!/bin/sh\nexit 1\n")
+        hook.chmod(0o755)
+    result = publish_scoped(spec)
+    assert result["status"] == "incomplete"
+    assert result["stage"] == "push_unknown"
+    assert git(canonical, "rev-parse", "HEAD") == base
+    assert git(remote, "for-each-ref", "--format=%(objectname)", "refs/heads/main") == ("" if stale else base)
+
+
+@pytest.mark.parametrize("invalid", ["release", "push_urls", "foreign_task"])
+def test_invalid_publication_ownership_or_origin_is_rejected(fixture, invalid):
+    canonical, worktree, remote, vault, base = fixture
+    if invalid == "release":
+        git(worktree, "branch", "-m", "release")
+    elif invalid == "push_urls":
+        for path in (remote, vault / "other.git"):
+            git(canonical, "config", "--add", "remote.origin.pushurl", str(path))
+    else:
+        worktree = vault / "foreign"
+        git(vault, "clone", "--branch", "main", str(remote), str(worktree))
+        git(worktree, "checkout", "-b", "task/foreign")
+    (worktree / "src" / "selected.txt").write_text("after\n")
+    spec = make_spec(canonical, worktree, remote, vault, base)
+    with pytest.raises(PublicationError, match="task branch|origin|worktree"):
+        publish_scoped(spec)
+    assert git(worktree, "rev-parse", "HEAD") == base
+    assert git(canonical, "rev-parse", "HEAD") == base
+    assert git(remote, "rev-parse", "refs/heads/main") == base
+
+
+def test_confirmed_remote_survives_canonical_sync_failure(fixture):
+    canonical, worktree, remote, vault, base = fixture
+    (worktree / "src" / "selected.txt").write_text("after\n")
+    spec = make_spec(canonical, worktree, remote, vault, base)
+    original = publication._run
+
+    def fail_sync(cwd, *args, **kwargs):
+        if cwd == canonical and args[0] == "merge":
+            raise PublicationError("simulated local sync failure")
+        return original(cwd, *args, **kwargs)
+
+    with mock.patch.object(publication, "_run", side_effect=fail_sync):
+        with pytest.raises(PublicationError, match="local sync failure"):
+            publish_scoped(spec)
+    task_head = git(worktree, "rev-parse", "HEAD")
+    receipt = json.loads((vault / "publication.json").read_text())
+    assert receipt["status"] == "incomplete"
+    assert receipt["stage"] == "remote_published"
+    assert receipt["published_sha"] == git(remote, "rev-parse", "refs/heads/main") == task_head
+    assert git(canonical, "rev-parse", "HEAD") == base
+    git(worktree, "branch", "-m", "task/replacement")
+    with pytest.raises(PublicationError, match="owns the receipt commit"):
+        publish_scoped(spec)
+    assert git(canonical, "rev-parse", "HEAD") == base
+    git(worktree, "branch", "-m", "task/selected")
+    with mock.patch.object(publication, "_run", wraps=original) as run:
+        resumed = resume_via_service(spec)
+        assert resumed and resumed["published_sha"] == task_head
+    assert all("push" not in call.args for call in run.call_args_list)
+
+
+def test_legacy_main_synced_receipt_retries_via_task_sha(fixture):
+    canonical, worktree, remote, vault, base = fixture
+    (worktree / "src" / "selected.txt").write_text("after\n")
+    spec = make_spec(canonical, worktree, remote, vault, base)
+    original = publication._run
+
+    def reject(cwd, *args, **kwargs):
+        if "push" in args:
+            raise PublicationError("simulated push failure")
+        return original(cwd, *args, **kwargs)
+
+    with mock.patch.object(publication, "_run", side_effect=reject):
+        result = publish_scoped(spec)
+    task_head = result["task_head"]
+    git(canonical, "merge", "--ff-only", task_head)
+    result.update(stage="main_synced", main_sha=task_head)
+    result.pop("task_branch", None)
+    (vault / "publication.json").write_text(json.dumps(result))
+    with mock.patch.object(publication, "_run", wraps=original) as run:
+        resumed = resume_via_service(spec)
+        assert resumed and resumed["published_sha"] == task_head
+    pushes = [call.args for call in run.call_args_list if "push" in call.args]
+    assert len(pushes) == 1
+    assert pushes[0][0] == worktree
+    assert pushes[0][-1] == f"{task_head}:refs/heads/main"
+
+
+def test_publication_runs_static_checks_before_pushing_or_syncing(fixture):
+    canonical, worktree, remote, vault, base = fixture
+    (worktree / 'src' / 'selected.txt').write_text('whitespace defect   \n')
+    with pytest.raises(PublicationError, match='static'):
+        publish_scoped(make_spec(canonical, worktree, remote, vault, base))
+    assert git(canonical, 'rev-parse', 'HEAD') == git(remote, 'rev-parse', 'main') == base
+
+
+def test_readback_requires_the_exact_branch_even_with_suffix_collisions(fixture):
+    canonical, _, remote, _, base = fixture
+    git(remote, "update-ref", "refs/tags/v1/refs/heads/main", base)
+    git(remote, "update-ref", "-d", "refs/heads/main")
+    assert publication._remote_sha(canonical) is None
+
+
+def test_remote_match_does_not_skip_static_checks_on_a_fresh_receipt(fixture):
+    canonical, worktree, remote, vault, base = fixture
+    (worktree / "src" / "selected.txt").write_text("bad trailing whitespace  \n")
+    git(worktree, "commit", "-am", "Publish selected task change")
+    git(worktree, "push", "origin", "HEAD:refs/heads/main")
+    spec = make_spec(canonical, worktree, remote, vault, base)
+    with pytest.raises(PublicationError, match="static checks failed"):
+        publish_scoped(spec)
+    assert git(canonical, "rev-parse", "HEAD") == base
+
+
+def test_exact_base_checked_even_if_main_is_removed_during_push(fixture):
+    canonical, worktree, remote, vault, base = fixture
+    (worktree / "src" / "selected.txt").write_text("approved\n")
+    spec = make_spec(canonical, worktree, remote, vault, base)
+    original = publication._run
+
+    def remove_before_push(cwd, *args, **kwargs):
+        if "push" in args:
+            git(remote, "update-ref", "-d", "refs/heads/main", base)
+        return original(cwd, *args, **kwargs)
+
+    with mock.patch.object(publication, "_run", side_effect=remove_before_push):
+        result = publish_scoped(spec)
+    assert result["status"] == "incomplete" and result["stage"] == "push_unknown"
+    assert git(remote, "for-each-ref", "--format=%(objectname)", "refs/heads/main") == ""
+    assert git(canonical, "rev-parse", "HEAD") == base
+
+
+def test_history_rechecks_a_merge_even_if_its_side_parent_was_already_public(fixture):
+    _, worktree, _, _, _ = fixture
+    path = worktree / "src" / "selected.txt"
+    path.write_text("/" + "home" + "/fixture/previous\n")
+    git(worktree, "commit", "-am", "earlier version")
+    side = git(worktree, "rev-parse", "HEAD")
+    path.write_text("safe\n")
+    git(worktree, "commit", "-am", "clean base")
+    base = git(worktree, "rev-parse", "HEAD")
+    merge = git(worktree, "commit-tree", side + "^{tree}", "-p", base, "-p", side, "-m", "bring back file")
+    head = git(worktree, "commit-tree", base + "^{tree}", "-p", merge, "-p", base, "-m", "restore clean tree")
+    with pytest.raises(PublicationError, match="privacy"):
+        publication._privacy_history(worktree, base, head, ["src/selected.txt"])
+
+
+def test_history_can_remove_an_existing_path(fixture):
+    _, worktree, _, _, _ = fixture
+    path = worktree / "src" / "selected.txt"
+    path.write_text("/" + "home" + "/fixture/previous\n")
+    git(worktree, "commit", "-am", "old version")
+    base = git(worktree, "rev-parse", "HEAD")
+    path.write_text("clean\n")
+    git(worktree, "commit", "-am", "remove historical example")
+    publication._privacy_history(worktree, base, git(worktree, "rev-parse", "HEAD"), ["src/selected.txt"])
+
+
+def test_history_ignores_retired_filenames_but_checks_new_names(fixture):
+    _, worktree, _, _, _ = fixture
+    name = "gh" + "p_" + "example"
+    (worktree / name).write_text("old")
+    git(worktree, "add", name)
+    git(worktree, "commit", "-m", "previous example")
+    base = git(worktree, "rev-parse", "HEAD")
+    git(worktree, "rm", name)
+    git(worktree, "commit", "-m", "remove example")
+    cleaned = git(worktree, "rev-parse", "HEAD")
+    publication._privacy_history(worktree, base, cleaned, [name])
+    git(worktree, "mv", "src/selected.txt", name)
+    git(worktree, "commit", "-m", "rename another file")
+    with pytest.raises(PublicationError, match="privacy"):
+        publication._privacy_history(worktree, cleaned, git(worktree, "rev-parse", "HEAD"), [name])

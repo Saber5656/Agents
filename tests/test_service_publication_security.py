@@ -156,6 +156,36 @@ def test_pending_receipt_is_reconciled_without_restarting_verifier(publication_j
     verifier.assert_not_called()
 
 
+def test_uncertain_push_keeps_the_original_receipt_until_readback(publication_job):
+    service, tasks, task, job, canonical, workspace, remote, base, vault = publication_job
+    proposal = _proposal(workspace, canonical, "git@github.com:Saber5656/Agents.git", base, vault)
+    service.run_once(executor=lambda _: {"status": "completed", "publication_proposal": proposal})
+    receipt = Path(job["run_dir"]) / "publication.json"
+    receipt.parent.mkdir(parents=True, exist_ok=True)
+    pending = {
+        "stage": "push_unknown", "status": "incomplete", "task_head": "a" * 40,
+        "files": proposal["files"], "base": base,
+        "preimage_digest": proposal["preimage_digest"], "diff_digest": proposal["diff_digest"],
+        "review": _review(workspace, base, proposal["files"]),
+    }
+    receipt.write_text(json.dumps(pending))
+    verifier = mock.Mock(return_value={"acceptance": False, "findings": []})
+    published = dict(pending, stage="pushed", status="published", published_sha=pending["task_head"])
+    with mock.patch("harness.service.retry_delay", return_value=0), \
+         mock.patch("harness.publication.publish_scoped", side_effect=[pending, pending, published]), \
+         mock.patch("harness.service.observe_publication", return_value={"commit": "a" * 40}):
+        for _ in range(2):
+            assert service._start_verification(job["id"])
+            result = service.verify_with_agent(job["id"], verifier)
+            assert result["status"] == "needs_verification"
+            assert service._publication_receipt_path(service.get_job(job["id"])) == receipt
+            verifier.assert_not_called()
+        assert service._start_verification(job["id"])
+        service.verify_with_agent(job["id"], verifier)
+        verifier.assert_called_once()
+        assert verifier.call_args.args[0]["publication_readback"]["commit"] == "a" * 40
+
+
 def test_published_receipt_requests_only_final_acceptance_review(publication_job):
     service, tasks, task, job, canonical, workspace, remote, base, vault = publication_job
     proposal = _proposal(workspace, canonical, "git@github.com:Saber5656/Agents.git", base, vault)

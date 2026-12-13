@@ -1,59 +1,77 @@
-# Preserving Git delivery
+# Git delivery
 
-`harness.delivery` provides local primitives for the current Agents workflow.
-It does not require a retired runtime, role chain, manifest or approval gate.
-User-authorized delivery still requires validation and pre-commit review of the
-actual selected changes. Follow [the Agents repository delivery policy](../policies/repository-delivery.md):
-reviewed minimal commits normally go directly to main under the coordinating
-agent. Never force push or bypass hooks or protection.
+See [repository policy](../policies/repository-delivery.md) for authority and
+the two branch roles. The commands below assume the Agents task checkout, a
+single verified origin and a reviewed task head. Never bypass hooks or rules.
 
-`prepare_worktree(repo, path, branch, full_base_oid)` creates an isolated task
-checkout without touching a dirty primary checkout. Repeated setup reuses only
-the matching path/branch whose HEAD descends from that base. An existing branch
-without a matching worktree requires explicit reconciliation. This helper is not
-a scheduler or a writer lock; the task service owns concurrent worker exclusion.
+## Task worktree to main
 
-For a mixed same-file change, preserve the primary index by creating an alternate
-index from `HEAD`, applying the reviewed patch with
-`skills/commit/scripts/stage_approved_patch.py --index-file`, and running the
-commit with that same `GIT_INDEX_FILE`. This lets one purpose be committed while
-the other staged/unstaged purpose remains byte-for-byte in the original checkout.
+`prepare_worktree(repo, path, branch, full_base_oid)` reuses a checkout only
+when the path and branch match and HEAD descends from that base. Resource
+exclusion belongs to the writer or task service. For mixed staging see
+[commit](../skills/commit/SKILL.md) for preserving the original index.
 
-`public_text` rejects detected secrets and personal home paths before public
-transmission. With `english=True`, Japanese/CJK text requires English rewriting.
-This is a conservative language check, not a complete language/secret classifier.
-Inspect unpublished commit content and generated bodies, including edits/comments,
-through the same check. Full private evidence belongs in Agents Vault.
+Capture `base` at worktree creation. Reconcile an advanced remote first.
+Run each step only after its predecessor succeeds.
 
 ```sh
-python3 -m harness.delivery check-public pr-body.md --english
-python3 -m harness.delivery merge --repo owner/repository --pr 123 \
-  --branch <observed-base-branch> --merge-method merge \
-  --head <reviewed-head-oid> --base <observed-base-oid>
-python3 -m harness.delivery sync --repo "$AGENTS_ROOT" \
-  --remote <verified-origin-url> --merge-sha <verified-merge-oid>
+head=$(git rev-parse HEAD)
+python3 -m harness.delivery check-main --repo . --base "$base" --head "$head"
+actionlint
+test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$base"
+git --no-replace-objects merge-base --is-ancestor "$base" "$head"
+git -c remote.origin.mirror=false push --force-with-lease="refs/heads/main:$base" \
+  --no-follow-tags --recurse-submodules=no origin "$head:refs/heads/main"
+test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$head"
+python3 -m harness.delivery sync --repo "$AGENTS_ROOT" --remote "$verified_url" --merge-sha "$head"
 ```
 
-Merge requires live discovery of rules and branch protection, current successful
-checks, current head/base, and no unresolved current review thread or change
-request. Failed/unavailable discovery is incomplete. All review-thread pages are
-read twice around the final PR observation; a changed thread set requires a fresh
-review. The target branch name is verified even when branch OIDs match. Required
-check producer IDs are retained and matched against paginated authenticated
-check-run metadata for the reviewed head. A previously merged matching PR is
-read back without another mutation.
-The GitHub operation pins the expected head and respects native protection;
-select `merge`, `squash` or `rebase` only when that method is enabled by the
-repository policy.
-GitHub has no atomic base-OID condition on this operation. Do not claim a merge
-queue, atomic base pin or atomic review-thread lock. Native conversation
-resolution protection is necessary for server-side enforcement against a review
-arriving after the last read; local reobservation alone cannot eliminate that race. A pending remote outcome must be reconciled before retry.
+`check-main` checks ancestry, whitespace, changed Python syntax and JSON,
+and screens outgoing messages and additions across the full history. Inspect
+public content and binary assets separately. The explicit lease pins the old
+SHA even if main is rewound or deleted while connecting. Use it only with
+the immutable IDs and the successful ancestry check above. Never rewrite history.
+`sync` checks the destination and attached branch and fast-forwards only a clean
+checkout containing the expected history. Preserve dirty or divergent state.
+If the remote moved after the push, establish containment before retrying.
 
-Main sync verifies origin, requires the intended clean attached branch, fetches
-and checks that remote main contains the merge, then fast-forwards. Dirty,
-divergent, detached and wrong-branch checkouts are retained with a specific
-blocker. Repeating sync after the same readback is a no-op and creates no extra
-commit. Dependents must wait for this observed synchronization; independent work
-can continue. Archival is a separate supported App action after durable context
-save and actual merge/sync.
+## Main to release
+
+Before creating or editing even a draft, screen the proposed title and body
+with `python3 -m harness.delivery check-public FILE --english` for each.
+If the user explicitly selected another language for the PR, omit `--english`
+and set `english=False` in `GitHub.create_or_reuse_pr`.
+
+Create a draft PR from the same repository's main. Read back the PR, review
+threads, protection, check runs and both OIDs. Mark it ready after review.
+Use the current PR number and observed full commit IDs.
+
+```sh
+python3 -m harness.delivery merge --repo Saber5656/Agents --pr "$number" \
+  --branch release --merge-method merge --head "$main_oid" --base "$release_oid"
+```
+
+Record the merge SHA and verify the remote release tree against the promoted
+tree. The helper verifies both parents against the reviewed revisions,
+including on recovery. Do not synchronize main to the release merge commit. Reobserve
+on uncertain responses. GitHub pins the expected head. The base and thread
+observations cannot be locked atomically with that operation.
+
+## Repository settings
+
+The versioned [main](../.github/rulesets/main.json) and
+[release](../.github/rulesets/release.json) rulesets describe the live target.
+Changing files alone does not apply settings. With repository administration
+write access compare effective rules, existing rule IDs and classic protection
+before creating or updating only the matching rules. Verify again after writing.
+
+Both block deletion and force pushes. Release requires a merge PR, resolved
+discussions and all three jobs from the GitHub Actions app. No extra approver
+is required. Leave strict up-to-date checks off so the previous release merge
+need not enter main. [Validation](../.github/workflows/validate.yml) listens
+only for PRs targeting release. Its first job rejects any other source before
+checking out code. A PR can modify its own workflow. Required job names and
+app IDs alone cannot authenticate its source branch. The merge helper checks
+the source repository, branch and head independently. Use it for promotion.
+Changing main during an open promotion updates that PR and
+reruns its checks. Batch work before opening the PR to reduce CI runs.
