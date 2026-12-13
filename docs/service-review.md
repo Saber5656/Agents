@@ -55,7 +55,7 @@ completed input reuses that task. No GitHub Issue or remote write is made.
 
 The default provider path validates a real `codex login status` containing a
 ChatGPT subscription and rejects API-key or API-base routes before starting a
-provider. It invokes Codex `gpt-6-astra` with `high` reasoning, `read-only`
+provider. It invokes Codex `gpt-6.2-sol` with `low` reasoning, `read-only`
 sandboxing, and `multi_agent`, `apps`, and `plugins` disabled. A caller-supplied
 runner receives the same configuration in a request object and must remain
 read-only. Provider communication errors and invalid JSON remain incomplete;

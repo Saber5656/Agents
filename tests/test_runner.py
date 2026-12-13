@@ -130,7 +130,7 @@ class CommandTests(unittest.TestCase):
             c=h.build_command('codex',mode,'gpt-5.6-luna','low')
             disabled={c[i+1] for i,arg in enumerate(c[:-1]) if arg=='--disable'}
             self.assertTrue({'multi_agent','apps','plugins','browser_use','computer_use','image_generation'} <= disabled)
-            self.assertIn('skills.max_context_tokens=1',c)
+            self.assertIn('skills.include_instructions=false',c)
 
 
 class JobTests(unittest.TestCase):
@@ -483,6 +483,22 @@ class ProcessTests(unittest.TestCase):
             self.assertTrue(out.is_file()); self.assertTrue(err.is_file())
             self.assertNotIn('incremental-secret-value',out.read_text()+err.read_text())
             self.assertIn('[REDACTED]',out.read_text()+err.read_text())
+
+    def test_pem_example_in_completed_tool_record_cannot_swallow_final_answer(self):
+        marker = '-' * 5 + 'BEGIN OPENSSH PRIVATE KEY' + '-' * 5
+        for field in ('command', 'aggregated_output'):
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as d:
+                item = {'type': 'command_execution', field: marker + '\nprivate-material'}
+                payload = event(type='item.completed', item=item) + codex_result('Verified')
+                result = h.execute([sys.executable, '-c', 'print(' + repr(payload) + ')'],
+                                   dict(os.environ), Path(d), '', 5,
+                                   stdout_path=Path(d)/'out', stderr_path=Path(d)/'err')
+                self.assertNotIn('private-material', result.stdout)
+                rows = [json.loads(line) for line in result.stdout.splitlines() if line]
+                self.assertEqual(rows[0]['item']['type'], 'command_execution')
+                self.assertIn('[REDACTED PRIVATE KEY]', result.stdout)
+                self.assertEqual(rows[-2]['item']['text'], 'Verified')
+                self.assertEqual(rows[-1]['type'], 'turn.completed')
 
     def test_stream_redacts_multiline_key_and_split_long_secret(self):
         import sys

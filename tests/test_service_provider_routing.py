@@ -1,11 +1,4 @@
-"""Ordinary worker and acceptance review default to Claude sonnet/low first.
-
-Codex gpt-5.6-luna/low remains the automatic, quota-only fallback so the
-separate Codex subscription is preserved for cases Claude cannot serve. An
-explicitly selected Codex model keeps its original single-provider semantics,
-and a legacy job (no persisted ``provider`` column) preserves its original
-Codex-only routing across a restart/resume.
-"""
+"""Background worker and acceptance-verifier subscription routing."""
 import json
 import os
 from pathlib import Path
@@ -13,6 +6,7 @@ import tempfile
 import unittest
 from unittest import mock
 
+from harness.delegation import SOL
 from harness.tasks import TaskStore
 from harness.service import ServiceStore, default_executor, default_verifier, AuthError
 
@@ -48,13 +42,12 @@ class ProviderRoutingTests(unittest.TestCase):
 
     # -- ordinary worker (default_executor) ------------------------------
 
-    def test_new_enrollment_defaults_to_claude_provider(self):
+    def test_new_enrollment_defaults_to_codex_sol_low(self):
         job = self.service.enroll(self.task["id"], self.workspace, "prompt", "context")
-        self.assertEqual(job["provider"], "claude")
-        self.assertEqual(job["model"], "gpt-5.6-luna")
+        self.assertEqual((job["provider"], job["model"], job["effort"]), ("codex", SOL, "low"))
 
     def test_run_once_routes_default_executor_spec_with_job_provider(self):
-        job = self.service.enroll(self.task["id"], self.workspace, "prompt", "context")
+        job = self.service.enroll(self.task["id"], self.workspace, "prompt", "context", provider="claude")
         seen = []
         def executor(spec):
             seen.append(spec)
@@ -123,10 +116,10 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(migrated["provider"], "codex")
         seen = []
         migrated_service.run_once(executor=lambda spec: (seen.append(spec) or {"status": "completed"}))
-        self.assertEqual(seen[0]["provider"], "codex")
+        self.assertEqual((seen[0]["provider"], seen[0]["model"]), ("codex", "gpt-5.6-luna"))
 
     def test_worker_auth_preflight_checks_claude_login_for_claude_provider_job(self):
-        job = self.service.enroll(self.task["id"], self.workspace, "prompt", "context")
+        job = self.service.enroll(self.task["id"], self.workspace, "prompt", "context", provider="claude")
         with mock.patch("harness.service.subprocess.run", side_effect=_login_side_effect) as run, \
              mock.patch("harness.service.default_executor", return_value={"status": "completed"}):
             result = self.service.run_once()
@@ -135,7 +128,7 @@ class ProviderRoutingTests(unittest.TestCase):
         self.assertEqual(argv[0], "claude")
 
     def test_worker_auth_preflight_does_not_fall_back_to_codex_on_claude_auth_failure(self):
-        job = self.service.enroll(self.task["id"], self.workspace, "prompt", "context")
+        job = self.service.enroll(self.task["id"], self.workspace, "prompt", "context", provider="claude")
         with mock.patch("harness.service.subprocess.run",
                         return_value=mock.Mock(returncode=1, stdout="", stderr="not logged in")), \
              mock.patch("harness.service.default_executor") as executor:
@@ -146,10 +139,133 @@ class ProviderRoutingTests(unittest.TestCase):
 
     # -- acceptance review (default_verifier) ----------------------------
 
+    def test_default_job_runs_and_verifies_with_codex_only(self):
+        from harness.runner import ProcessResult
+
+        task = self.tasks.create_task(purpose="verify", acceptance_evidence=["A check"])
+        job = self.service.enroll(task["id"], self.workspace, "prompt", "context")
+        verdict = {"acceptance": True, "publication_readiness": False, "publication": None,
+                   "publication_review": None, "findings": [],
+                   "criteria": [{"criterion_id": __import__("hashlib").sha256(b"A check").hexdigest(),
+                                 "criterion": "A check", "verified": True, "evidence": "observed"}],
+                   "evidence": "observed", "evidence_links": []}
+        events = "\n".join([
+            json.dumps({"type": "item.completed",
+                        "item": {"type": "agent_message", "text": json.dumps(verdict)}}),
+            json.dumps({"type": "turn.completed", "usage": {}}),
+        ])
+
+        def login(argv, **kwargs):
+            if argv == ["codex", "login", "status"]:
+                return mock.Mock(returncode=0, stdout=CODEX_CHATGPT_LOGIN_TEXT, stderr="")
+            raise FileNotFoundError(argv[0])
+
+        def review(argv, *args, **kwargs):
+            self.assertEqual(argv[:2], ["codex", "exec"])
+            self.assertEqual(argv[argv.index("-m") + 1], SOL)
+            self.assertIn('model_reasoning_effort="low"', argv)
+            self.assertIn("read-only", argv)
+            self.assertIn('web_search="disabled"', argv)
+            schema = json.loads(Path(argv[argv.index("--output-schema") + 1]).read_text())
+            self.assertEqual(set(schema["properties"]), set(verdict))
+
+            def check_objects(node):
+                if isinstance(node, dict):
+                    if node.get("type") == "object":
+                        self.assertIs(node["additionalProperties"], False)
+                        self.assertEqual(set(node["properties"]), set(node["required"]))
+                    for child in node.values():
+                        check_objects(child)
+                elif isinstance(node, list):
+                    for child in node:
+                        check_objects(child)
+
+            check_objects(schema)
+            return ProcessResult(0, events, "")
+
+        from harness.service import Scheduler
+        with mock.patch("harness.service.load_agents_env", return_value=self.env), \
+             mock.patch("harness.service.subprocess.run", side_effect=login) as auth, \
+             mock.patch("harness.runner.run_job", return_value={"status": "completed"}) as worker, \
+             mock.patch("harness.service.observe_publication", return_value={}), \
+             mock.patch("harness.runner.execute", side_effect=review) as verifier:
+            self.assertEqual(Scheduler(self.service, verification_executor=default_verifier).run_once()["status"],
+                             "verified")
+        self.assertEqual(self.service.get_job(job["id"])["state"], "completed")
+        worker_job = worker.call_args.args[0]
+        self.assertEqual((worker_job.provider, worker_job.codex_model, worker_job.effort),
+                         ("codex", SOL, "low"))
+        self.assertFalse(worker_job.fallback)
+        login_commands = [call.args[0] for call in auth.call_args_list if call.args[0][0] != "ps"]
+        self.assertEqual(login_commands, [["codex", "login", "status"]] * 2)
+        verifier.assert_called_once()
+        outcome_file = next(Path(job["run_dir"]).glob("verification-*/0-codex-outcome.json"))
+        outcome = json.loads(outcome_file.read_text())
+        sent = verifier.call_args.args[3]
+        self.assertEqual(outcome["prompt_bytes"], len(sent.encode()))
+        self.assertEqual((outcome_file.parent / "0-codex-prompt.json").read_text().rstrip("\n"), sent)
+
+    def test_verifier_excludes_full_job_context_and_rejects_secrets_in_needed_fields(self):
+        secret = "private" + "-test-" + "credential"
+        self.env["FIXTURE_SECRET"] = secret
+        job = self.service.enroll(self.task["id"], self.workspace, "unused", secret)
+        spec = {"job": job, "task": self.tasks.get_task(self.task["id"]),
+                "agents_root": str(self.root), "vault_root": str(self.vault)}
+        with mock.patch("harness.service.load_agents_env", return_value=self.env), \
+             mock.patch("harness.service._codex_login_check", return_value=True), \
+             mock.patch("harness.runner.execute", side_effect=RuntimeError("stop before CLI")) as execute:
+            with self.assertRaisesRegex(RuntimeError, "stop before CLI"):
+                default_verifier(spec)
+            self.assertNotIn(secret, execute.call_args.args[3])
+            self.assertNotIn("prompt", json.loads(execute.call_args.args[3])["job"])
+            spec["task"]["purpose"] = "Check " + secret
+            with self.assertRaisesRegex(ValueError, "secret"):
+                default_verifier(spec)
+            for sensitive in ('quoted"credential', 'private\\value', 'multiline\ncredential'):
+                self.env["FIXTURE_SECRET"] = sensitive
+                spec["task"]["purpose"] = "Verify " + sensitive
+                with self.subTest(value=repr(sensitive)), self.assertRaisesRegex(ValueError, "secret"):
+                    default_verifier(spec)
+            execute.assert_called_once()
+
+    def test_verifier_retries_use_fresh_files_in_one_evidence_directory(self):
+        from harness.runner import ProcessResult
+        record = self.vault / "verification-retry"
+        job = self.service.enroll(self.task["id"], self.workspace, "prompt", "context")
+        spec = {"job": job, "task": self.tasks.get_task(self.task["id"]),
+                "agents_root": str(self.root), "vault_root": str(self.vault),
+                "verification_record_dir": str(record)}
+        with mock.patch("harness.service._codex_login_check", return_value=True), \
+             mock.patch("harness.runner.execute", return_value=ProcessResult(1, "", "interrupted")) as run:
+            with self.assertRaises(AuthError):
+                default_verifier(spec)
+            original = (record / "0-codex-outcome.json").read_bytes()
+            with self.assertRaises(AuthError):
+                default_verifier(spec)
+            self.assertEqual(run.call_count, 2)
+            for item in ("stdout_path", "stderr_path", "state_path"):
+                self.assertNotEqual(run.call_args_list[0].kwargs[item], run.call_args_list[1].kwargs[item])
+            self.assertEqual((record / "0-codex-outcome.json").read_bytes(), original)
+            self.assertTrue((record / "1-codex-outcome.json").is_file())
+
+    def test_codex_verifier_auth_failure_does_not_try_claude(self):
+        job = self.service.enroll(self.task["id"], self.workspace, "prompt", "context",
+                                  provider="codex", model="gpt-5.6-luna", effort="high")
+        with mock.patch("harness.service.load_agents_env", return_value=self.env), \
+             mock.patch("harness.service.subprocess.run",
+                        return_value=mock.Mock(returncode=1, stdout="", stderr="not logged in")) as auth, \
+             mock.patch("harness.runner.execute") as execute:
+            with self.assertRaisesRegex(AuthError, "not authenticated"):
+                default_verifier({"job": job, "task": self.tasks.get_task(self.task["id"]),
+                                  "agents_root": str(self.root), "vault_root": str(self.vault)})
+        self.assertEqual(auth.call_args.args[0], ["codex", "login", "status"])
+        self.assertEqual(auth.call_count, 1)
+        execute.assert_not_called()
+
     def test_verifier_attempts_claude_sonnet_low_before_codex(self):
         task = self.tasks.create_task(purpose="verify", acceptance_evidence=["A check"])
         self.tasks.add_acceptance_evidence(task["id"], "A check", verified=True)
-        job = self.service.enroll(task["id"], self.workspace, "prompt", "context")
+        job = self.service.enroll(task["id"], self.workspace, "prompt", "context", provider="claude")
         claude_verdict = json.dumps({
             "acceptance": True, "findings": [],
             "criteria": [{"criterion_id": __import__("hashlib").sha256(b"A check").hexdigest(),
@@ -179,7 +295,7 @@ class ProviderRoutingTests(unittest.TestCase):
     def test_verifier_falls_back_to_codex_only_on_claude_quota(self):
         task = self.tasks.create_task(purpose="verify", acceptance_evidence=["A check"])
         self.tasks.add_acceptance_evidence(task["id"], "A check", verified=True)
-        job = self.service.enroll(task["id"], self.workspace, "prompt", "context")
+        job = self.service.enroll(task["id"], self.workspace, "prompt", "context", provider="claude")
         criterion_id = __import__("hashlib").sha256(b"A check").hexdigest()
         codex_verdict = json.dumps({
             "acceptance": True, "findings": [],
@@ -209,7 +325,7 @@ class ProviderRoutingTests(unittest.TestCase):
     def test_verifier_claude_auth_failure_does_not_fall_back_to_codex(self):
         task = self.tasks.create_task(purpose="verify", acceptance_evidence=["A check"])
         self.tasks.add_acceptance_evidence(task["id"], "A check", verified=True)
-        job = self.service.enroll(task["id"], self.workspace, "prompt", "context")
+        job = self.service.enroll(task["id"], self.workspace, "prompt", "context", provider="claude")
         with mock.patch("harness.service.subprocess.run",
                         return_value=mock.Mock(returncode=0, stdout=json.dumps({"loggedIn": False}), stderr="")), \
              mock.patch("harness.runner.execute") as run:
@@ -223,7 +339,7 @@ class ProviderRoutingTests(unittest.TestCase):
         """A Claude quota status must not skip the Codex login preflight."""
         task = self.tasks.create_task(purpose="verify", acceptance_evidence=["A check"])
         self.tasks.add_acceptance_evidence(task["id"], "A check", verified=True)
-        job = self.service.enroll(task["id"], self.workspace, "prompt", "context")
+        job = self.service.enroll(task["id"], self.workspace, "prompt", "context", provider="claude")
         claude_quota_events = "\n".join([
             json.dumps({"type": "system", "subtype": "init"}),
             json.dumps({"type": "result", "subtype": "error", "is_error": True,
@@ -247,7 +363,7 @@ class ProviderRoutingTests(unittest.TestCase):
         """The Claude+Codex review turns share one overall deadline, not one each."""
         task = self.tasks.create_task(purpose="verify", acceptance_evidence=["A check"])
         self.tasks.add_acceptance_evidence(task["id"], "A check", verified=True)
-        job = self.service.enroll(task["id"], self.workspace, "prompt", "context", timeout=10)
+        job = self.service.enroll(task["id"], self.workspace, "prompt", "context", provider="claude", timeout=10)
         claude_quota_events = "\n".join([
             json.dumps({"type": "system", "subtype": "init"}),
             json.dumps({"type": "result", "subtype": "error", "is_error": True,
@@ -268,7 +384,7 @@ class ProviderRoutingTests(unittest.TestCase):
     def test_verifier_records_provider_model_and_usage(self):
         task = self.tasks.create_task(purpose="verify", acceptance_evidence=["A check"])
         self.tasks.add_acceptance_evidence(task["id"], "A check", verified=True)
-        job = self.service.enroll(task["id"], self.workspace, "prompt", "context")
+        job = self.service.enroll(task["id"], self.workspace, "prompt", "context", provider="claude")
         claude_verdict = json.dumps({
             "acceptance": True, "findings": [],
             "criteria": [{"criterion_id": __import__("hashlib").sha256(b"A check").hexdigest(),

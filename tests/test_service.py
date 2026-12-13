@@ -498,7 +498,8 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.tasks.get_task(self.task["id"])["execution_status"], "held")
 
     def test_worker_timeout_is_recorded_and_rescheduled_without_model_promotion(self):
-        job = self.service.enroll(self.task["id"], self.workspace, "prompt", "context", retry_base=0)
+        job = self.service.enroll(self.task["id"], self.workspace, "prompt", "context",
+                                  provider="codex", model="gpt-5.6-luna", retry_base=0)
         seen = []
         def executor(spec):
             seen.append(spec["model"])
@@ -899,7 +900,7 @@ class ServiceTests(unittest.TestCase):
         Codex terminal, still using the codex-specific read-only sandbox."""
         task = self.tasks.create_task(purpose="verify actual", acceptance_evidence=["A test passes"])
         self.tasks.add_acceptance_evidence(task["id"], "A test passes", verified=True)
-        job = self.service.enroll(task["id"], self.workspace, "prompt", "context")
+        job = self.service.enroll(task["id"], self.workspace, "prompt", "context", provider="claude")
         claude_quota_events = "\n".join([
             json.dumps({"type": "system", "subtype": "init"}),
             json.dumps({"type": "result", "subtype": "error", "is_error": True,
@@ -952,10 +953,7 @@ class ServiceTests(unittest.TestCase):
             json.dumps({"type": "turn.completed", "status": "completed"}),
         ])
         from harness.runner import ProcessResult
-        claude_login = json.dumps({"loggedIn": True, "authMethod": "claude.ai",
-                                   "apiProvider": "firstParty", "subscriptionType": "pro"})
-        with mock.patch("harness.service.subprocess.run",
-                        return_value=mock.Mock(returncode=0, stdout=claude_login, stderr="")), \
+        with mock.patch("harness.service._codex_login_check", return_value=True), \
              mock.patch("harness.runner.execute", return_value=ProcessResult(0, events, "")) as execute:
             first = self.service.verify_with_agent(job["id"], default_verifier)
         self.assertEqual(first["status"], "needs_verification")

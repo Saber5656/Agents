@@ -62,12 +62,11 @@ Terminal.appとCodexの両方からの比較、遠隔ブラウザでのClaude認
 
 ## 作業とレビュー
 
-通常の独立した実装・調査・文書化とレビューは原則 Claude に依頼する。
-起動元の主担当（CodexではAstra、Devin / Hermes / Cursorではそのエージェント）は全体の判断・成果の統合・指摘の採否を担当する。`run` / `review` は
-Claude Sonnet/low が既定で、実際の利用上限時だけ同じ成果を Codex Luna/low
-へ渡す。Codex を直接選ぶ場合は明示指定や必要な機能など理由を残す。
-入口が用意されているだけでは分散されないため、主担当も通常の作業計画に
-Claudeへの依頼を含め、実装とは別の実行でレビューする。
+起動元の主担当が成果を統合する。`delegate` は調査・執筆を Luna
+（`gpt-6-luna`）、実装・独立レビューを Sol（`gpt-6.2-sol`）に分ける。
+いずれも低い推論設定を使う。実装とレビューは別の実行にする。
+`--provider claude` を選ぶと Sonnet/low を使い、利用枠の上限時だけ
+従来の Luna へ引き継ぐ。認証失敗は引き継ぎ条件に含めない。
 
 独立した依頼には `AGENTS_ROOT` で `delegate` を使う。目的と範囲を短く書き、
 合格条件を `--accept` に渡す。`--plan` は送信せず経路とバイト数を表示する。
@@ -91,7 +90,7 @@ Codexの追加推論を使わない。結果・投稿URL・認証元・失敗区
 X検索が上限なら取得制限を保ったまま主担当がCodexで残作業を継続する。
 検索CLI単体がCodexを起動したり、CodexにX専用アクセスを付与したりはしない。
 
-従来の `run` / `review` で role を指定する場合などは、依頼と対象ファイル、期待結果を `--prompt-file` に渡す。コマンドは `AGENTS_ROOT` で実行する。
+従来の `run` / `review` は Claude Sonnet/low が既定で、利用枠の上限時だけ Codex へ引き継ぐ。role を指定する場合などは、依頼と対象ファイル、期待結果を `--prompt-file` に渡す。コマンドは `AGENTS_ROOT` で実行する。
 
 ```sh
 python3 -m harness run --workspace "$AGENTS_ROOT" \
@@ -113,6 +112,8 @@ python3 -m harness run --workspace "$AGENTS_ROOT" \
 ```
 
 レビュー担当は通常 `tech-reviewer`。指定があればその role を使用する。レビュー対象の実施許可を再質問せず、不足情報は返却する JSON の `limitations` に記録する。
+
+以下は `run` と `review` の設定であり、`delegate` の振り分けやサービスの既定とは別に扱う。
 
 | 項目 | 動作 |
 |---|---|
@@ -159,7 +160,8 @@ python3 -m harness.service enroll --provider devin --model swe-2-medium \
 Devinの既存ログインを利用する。モデルの選択はSWE-2の3種類に限定し、他モデルや
 API keyへの自動切替は行わない。SWE-2の推論強度はモデル名末尾のmedium/high/maxで
 決まり、Claude/Codex向けの `--effort` はDevinには適用しない。
-通常の既定は引き続きClaude、Claudeの実際の上限時だけCodexへ引き継ぐ。
+従来の `run` と `review` で Claude を使う場合は、契約枠の上限時だけ Codex に引き継ぐ。
+新規のサービス登録と独立した受入検証は Codex Sol/low が既定。
 
 Devinはstdinから依頼を受け取らないため、`harness/devin.py` が一時ファイルと
 `--prompt-file` を使って渡す。`--export` のATIF出力から最終応答、実モデル、

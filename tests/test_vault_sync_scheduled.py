@@ -72,7 +72,7 @@ class ScheduledRunnerTests(unittest.TestCase):
         self.assertEqual('gpt-5.6-luna', argv[argv.index('-m') + 1])
         for value in ['--ephemeral', '--ignore-user-config', 'model_reasoning_effort="max"',
                       'approval_policy="never"',
-                      'project_doc_max_bytes=0']:
+                      'project_doc_max_bytes=0', 'skills.include_instructions=false']:
             self.assertIn(value, argv)
         self.assertEqual(self.work.resolve(), call.call_args.kwargs['cwd'])
         self.assertEqual('read-only', argv[argv.index('--sandbox') + 1])

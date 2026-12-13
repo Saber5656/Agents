@@ -7,14 +7,15 @@ disable-model-invocation: true
 user-invocable: true
 category: Dev
 status: active
-updated: 2026-09-08
+updated: 2026-12-13
 ---
 # Bug-focused review
 
 Give a bounded bug investigation to `python3 -m harness delegate --kind review`
 with the failing scenario and evidence. Use `python -m harness.runner review`
-with `--role tech-reviewer` when the named role is needed. Choose one route,
-reuse the result for unchanged evidence and avoid external bots.
+with `--role tech-reviewer` to load the named role. On a Codex-only host
+add `--provider codex --codex-model gpt-6.2-sol` to the role command.
+Choose one route, reuse unchanged evidence and avoid external bots.
 
 Keep this review read-only. Do not edit, run mutations, publish findings or
 start another agent. Return the current review JSON schema with `verdict`, `findings`, and `limitations`.

@@ -8,11 +8,14 @@ from pathlib import Path
 import re
 
 
+LUNA = 'gpt-6-luna'
+SOL = 'gpt-6.2-sol'
+LEGACY_LUNA = 'gpt-5.6-luna'
 KINDS = {
-    'research': ('research', 'Inspect only. Cite the relevant source locations or observations.'),
-    'implement': ('run', 'Start with a failing test. Make the smallest passing change. Report tests and results.'),
-    'write': ('run', 'Edit only the assigned text. Check facts, references and consistency.'),
-    'review': ('review', 'Review read-only. Report actionable issues supported by specific evidence.'),
+    'research': ('research', LUNA, 'Inspect only. Cite the relevant source locations or observations.'),
+    'implement': ('run', SOL, 'Start with a failing test. Make the smallest passing change. Report tests and results.'),
+    'write': ('run', LUNA, 'Edit only the assigned text. Check facts, references and consistency.'),
+    'review': ('review', SOL, 'Review read-only. Report actionable issues supported by specific evidence.'),
 }
 WORK_SCHEMA = {
     'type': 'object', 'additionalProperties': False,
@@ -35,8 +38,11 @@ def add_parser(commands):
     parser.add_argument('--accept', required=True, help='What evidence should the worker return?')
     parser.add_argument('--evidence-file', action='append', default=[], metavar='PATH',
                         help='Review only. Bind a workspace-relative file to this review. Repeatable.')
-    parser.add_argument('--provider', choices=('claude', 'codex'), default='claude')
-    parser.add_argument('--reason', help='Required for direct Codex selection')
+    parser.add_argument('--provider', choices=('claude', 'codex'),
+                        help='Override the assignment route. By default use Luna for research/write and Sol for implement/review.')
+    parser.add_argument('--codex-model', choices=(LUNA, SOL, LEGACY_LUNA),
+                        help='Pin a Codex assignment, including on resume')
+    parser.add_argument('--reason', help='Reason for an explicit Codex override')
     parser.add_argument('--max-prompt-bytes', type=int, default=12288,
                         help='Primary UTF-8 prompt ceiling, including instructions (default 12288)')
     parser.add_argument('--timeout', type=float, default=300)
@@ -82,7 +88,7 @@ def work_schema(metadata):
 def brief(kind, request, acceptance, *, batch=False):
     if not request.strip() or not acceptance.strip():
         raise ValueError('A nonempty brief and acceptance criterion are required')
-    _, direction = KINDS[kind]
+    _, _, direction = KINDS[kind]
     if kind == 'review':
         output = ('Return one JSON object with verdict (approve, request_changes or incomplete), '
                   'findings (each with severity high/medium/low, file path:line, issue and nonempty '
@@ -144,6 +150,8 @@ def preflight(provider, env, timeout):
 
 def main(args: argparse.Namespace, env):
     from . import runner
+    if args.codex_model and args.provider != 'codex':
+        raise ValueError('--codex-model requires --provider codex')
     if args.provider == 'codex' and not (args.reason or '').strip():
         raise ValueError('Direct Codex selection requires --reason')
     if args.resume and not args.run_dir:
@@ -163,34 +171,53 @@ def main(args: argparse.Namespace, env):
     if size > args.max_prompt_bytes:
         raise ValueError(f'Prompt needs {size} bytes, exceeding {args.max_prompt_bytes}. '
                          'Narrow the brief or set --max-prompt-bytes explicitly. Nothing was sent.')
-    mode = KINDS[args.kind][0]
-    fallback = args.provider == 'claude' and not args.no_fallback
+    if (args.resume or not args.plan) and not env.get('AGENTS_VAULT_ROOT'):
+        raise ValueError('Set AGENTS_VAULT_ROOT to the existing Vault')
+    vault = Path(env['AGENTS_VAULT_ROOT']).resolve() if env.get('AGENTS_VAULT_ROOT') else None
+    run_dir = args.run_dir.resolve() if args.run_dir else None
+    if vault and run_dir and (vault / '01-Projects' / 'agent-runs') not in run_dir.parents:
+        raise ValueError('Delegate records must be under Vault 01-Projects/agent-runs')
+    if args.resume and not (run_dir / 'result.json').is_file():
+        raise ValueError('Cannot resume a missing assignment')
+    mode, model, _ = KINDS[args.kind]
+    provider = args.provider or 'codex'
+    if args.resume:
+        # Only restore supported routes. The runner still verifies all original
+        # arguments, including the request digest, reason, files and fallback.
+        path = run_dir / 'result.json'
+        if path.is_symlink():
+            raise ValueError('Cannot resume via a symlinked record')
+        saved = json.loads(path.read_text(encoding='utf-8'), object_pairs_hook=runner._unique_fields)
+        routing = saved.get('delegation') if isinstance(saved, dict) else None
+        primary = routing.get('primary') if isinstance(routing, dict) else None
+        if primary == 'claude/sonnet/low':
+            provider = args.provider or 'claude'
+        elif primary in {f'codex/{name}/low' for name in (LUNA, SOL, LEGACY_LUNA)}:
+            model = primary.split('/')[1]
+        else:
+            raise ValueError('Missing or unknown original assignment route')
+    codex_model = LEGACY_LUNA if provider == 'claude' else args.codex_model or model
+    fallback = provider == 'claude' and not args.no_fallback
+    codex_route = f'codex/{codex_model}/low'
     plan = {'kind': args.kind, 'read_only': mode != 'run', 'prompt_bytes': size,
             'assignments': len(items) if items else 1,
-            'primary': 'claude/sonnet/low' if args.provider == 'claude' else 'codex/gpt-5.6-luna/low',
-            'quota_fallback': 'codex/gpt-5.6-luna/low' if fallback else None,
+            'primary': 'claude/sonnet/low' if provider == 'claude' else codex_route,
+            'quota_fallback': codex_route if fallback else None,
             'max_handoff_bytes': runner.HANDOFF_BYTES if fallback else 0}
     if args.plan:
         print(json.dumps(plan, indent=2))
         return 0
     if runner.redact(prompt, env) != prompt:
         raise ValueError('A known secret was detected. Remove it from the brief before dispatch.')
-    if not env.get('AGENTS_VAULT_ROOT'):
-        raise ValueError('Set AGENTS_VAULT_ROOT to the existing Vault')
-    vault = Path(env['AGENTS_VAULT_ROOT']).resolve()
-    run_dir = args.run_dir.resolve() if args.run_dir else None
-    if run_dir and (vault / '01-Projects' / 'agent-runs') not in run_dir.parents:
-        raise ValueError('Delegate records must be under Vault 01-Projects/agent-runs')
-    if args.resume and not (run_dir / 'result.json').is_file():
-        raise ValueError('Cannot resume a missing assignment')
-    metadata = {'kind': args.kind, 'reason': args.reason or 'Default subscription route',
+    reason = 'Default subscription route' if provider == 'claude' else f'Assignment kind: {args.kind}'
+    metadata = {'kind': args.kind, 'reason': args.reason or reason,
                 'acceptance': 'requires_lead_verification', 'primary': plan['primary'],
                 'quota_fallback': plan['quota_fallback']}
     if items:
         metadata['items'] = items
     if args.evidence_file:
         metadata['files'] = args.evidence_file
-    job = runner.Job(args.workspace.resolve(), vault, prompt, mode=mode, provider=args.provider,
+    job = runner.Job(args.workspace.resolve(), vault, prompt, mode=mode, provider=provider, codex_model=codex_model,
                      fallback=fallback, timeout=args.timeout, run_dir=run_dir, delegation=metadata)
     result = runner.run_job(job, env, resume=args.resume)
     if args.json:

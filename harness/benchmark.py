@@ -181,7 +181,8 @@ def _live(args):
                               'Follow each exact summary format and give evidence for each answer.', batch=True)
     with tempfile.TemporaryDirectory() as work:
         job = runner.Job(Path(work), Path(env['AGENTS_VAULT_ROOT']).resolve(), prompt,
-                         mode='research', provider=args.live, timeout=120, fallback=False,
+                         mode='research', provider=args.live, codex_model=delegation.LUNA,
+                         timeout=120, fallback=False,
                          delegation={'kind': 'research', 'items': list(_QUESTIONS),
                                      'reason': 'Explicit live benchmark', 'acceptance': 'local scoring'})
         result = runner.run_job(job, env)

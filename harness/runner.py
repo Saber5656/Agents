@@ -117,6 +117,16 @@ def safe_line(line):
         line = line[end.end():]
     start = re.search(r'-----BEGIN [^-]*PRIVATE KEY-----', line)
     if start:
+        # A complete command event can quote a lone PEM header in source code.
+        # Its text is self-contained. Never consume later provider records as key data.
+        try:
+            event = json.loads(line)
+        except ValueError:
+            event = None
+        if (isinstance(event, dict) and event.get('type') in ('item.started', 'item.completed')
+                and isinstance(event.get('item'), dict) and event['item'].get('type') == 'command_execution'):
+            return json.dumps({'type': event['type'], 'item': {'type': 'command_execution',
+                               'redaction': '[REDACTED PRIVATE KEY]'}}) + '\n'
         end = re.search(r'-----END [^-]*PRIVATE KEY-----', line[start.end():])
         if end:
             return redact_chunk(line)
@@ -652,7 +662,7 @@ def build_command(provider, mode, model, effort, *, add_dirs=(), output_schema=N
     command = ['codex', 'exec', '--ignore-user-config', '--ephemeral', '--json',
             '--skip-git-repo-check', '-m', model, '-s', 'read-only' if read_only else 'workspace-write',
             '-c', 'approval_policy="never"', '-c', f'model_reasoning_effort="{effort}"',
-            '-c', 'skills.max_context_tokens=1']
+            '-c', 'skills.include_instructions=false']
     for feature in ('multi_agent', 'apps', 'plugins', 'browser_use', 'computer_use', 'image_generation'):
         command.extend(['--disable', feature])
     for directory in (add_dirs if mode == 'run' else ()):
