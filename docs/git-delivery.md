@@ -44,7 +44,11 @@ and set `english=False` in `GitHub.create_or_reuse_pr`.
 
 Create a draft PR from the same repository's main. Read back the PR, review
 threads, protection, check runs and both OIDs. Mark it ready after review.
-Use the current PR number and observed full commit IDs.
+Use the current PR number and observed full commit IDs. An optional reviewer
+may skip a non-default target. During Agents promotion, only a completed skip
+with a distinct, optional check name is exempt. Both the PR and the latest
+check run on this head must confirm the skip. Every required job must succeed.
+Failed, pending or ambiguous observations still block the merge.
 
 ```sh
 python3 -m harness.delivery merge --repo Saber5656/Agents --pr "$number" \

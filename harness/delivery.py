@@ -201,7 +201,21 @@ def _check_successful(check):
     return state is not None and str(state).upper() == 'SUCCESS' and status is None
 
 
-def merge_ready(state,head,base,required,threads):
+def _confirmed_skip(check, runs, head):
+    # gh pr view returns upper-case enums, the check-runs API lower-case.
+    name = check.get('name')
+    if not isinstance(name, str) or not name.strip():
+        return False
+    matches = [run for run in runs if run.get('name') == name]
+    if len(matches) != 1 or matches[0].get('head_sha') != head:
+        return False
+    return all(str(row.get('status')).upper() == 'COMPLETED'
+               and str(row.get('conclusion')).upper() == 'SKIPPED'
+               and row.get('state') is None and row.get('context') is None
+               for row in (check, matches[0]))
+
+
+def merge_ready(state,head,base,required,threads,*,promotion=False):
     if required is None:raise DeliveryError('Required check discovery unavailable')
     if state['headRefOid']!=head or state['baseRefOid']!=base:
         raise DeliveryError('PR head/base changed since validation')
@@ -211,8 +225,10 @@ def merge_ready(state,head,base,required,threads):
     if any(not r.get('isResolved') and not r.get('isOutdated') for r in threads):
         raise DeliveryError('Unresolved current review findings')
     checks=state.get('statusCheckRollup') or []
+    required_names=set()
     for requirement in required:
         name=requirement if isinstance(requirement,str) else requirement['context']
+        required_names.add(name)
         app_id=None if isinstance(requirement,str) else requirement.get('app_id')
         if app_id not in (None,-1):
             matches=[c for c in state.get('checkRuns',[]) if c.get('name')==name
@@ -223,10 +239,15 @@ def merge_ready(state,head,base,required,threads):
         for check in matches:
             if not _check_successful(check):
                 raise DeliveryError('Required check not successful: '+name)
-    # A reported failed/pending check is not silently ignored even if unprotected.
+    # Optional reviewers may deliberately skip a non-default target. Required
+    # checks still need a real success, including every same-name observation.
     for check in checks:
-        if not _check_successful(check):
-            raise DeliveryError('Observed check not successful')
+        if _check_successful(check):
+            continue
+        if (promotion and check.get('name') not in required_names
+                and _confirmed_skip(check, state.get('checkRuns', []), head)):
+            continue
+        raise DeliveryError('Observed check not successful')
 
 
 def issue_body(task_id,outcome,acceptance):
@@ -483,7 +504,7 @@ class GitHub:
         fresh_threads=self.threads(number)
         if sorted(threads,key=lambda r:r.get('id',''))!=sorted(fresh_threads,key=lambda r:r.get('id','')):
             raise DeliveryError('Review threads changed; reobserve before merge')
-        merge_ready(current,head,base,required,fresh_threads)
+        merge_ready(current,head,base,required,fresh_threads,promotion=promotion)
         # GitHub enforces native protection and the expected head. The API has no
         # compare-and-swap for base; do not claim an atomic base pin/queue guarantee.
         try:

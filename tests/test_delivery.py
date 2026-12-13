@@ -122,6 +122,31 @@ class DeliveryTests(unittest.TestCase):
         }
         merge_ready(status_context, 'a'*40, 'b'*40, ['test'], [])
 
+    def test_only_a_completed_optional_skip_is_harmless_during_promotion(self):
+        required = [{'context': 'test', 'app_id': 42}]
+        state = self.state() | {'baseRefName': 'release', 'checkRuns': [
+            {'name': 'test', 'head_sha': 'a'*40, 'app': {'id': 42}, 'conclusion': 'SUCCESS'}]}
+        skipped = {'name': 'optional reviewer', 'status': 'COMPLETED', 'conclusion': 'SKIPPED'}
+        state['statusCheckRollup'].append(skipped)
+        run = {'name': skipped['name'], 'head_sha': 'a'*40, 'status': 'completed', 'conclusion': 'skipped'}
+        state['checkRuns'].append(run)
+        merge_ready(state, 'a'*40, 'b'*40, required, [], promotion=True)
+        for observed in [[], [run, run], [run | {'head_sha': 'c'*40}], [run | {'status': 'in_progress'}],
+                         [run | {'conclusion': 'failure'}], [run | {'state': 'FAILURE'}]]:
+            with self.subTest(observed=observed), self.assertRaises(DeliveryError):
+                merge_ready(state | {'checkRuns': state['checkRuns'][:1] + observed},
+                            'a'*40, 'b'*40, required, [], promotion=True)
+        for change in [{'name': 'test'}, {'name': ''}, {'status': 'IN_PROGRESS'},
+                       {'state': 'FAILURE'}, {'conclusion': 'FAILURE'}, {'conclusion': 'NEUTRAL'}]:
+            with self.subTest(change=change), self.assertRaises(DeliveryError):
+                merge_ready(state | {'statusCheckRollup': [skipped | change]},
+                            'a'*40, 'b'*40, required, [], promotion=True)
+        with self.assertRaises(DeliveryError):
+            merge_ready(state, 'a'*40, 'b'*40, required, [])
+        state['checkRuns'][0]['conclusion'] = 'SKIPPED'
+        with self.assertRaises(DeliveryError):
+            merge_ready(state, 'a'*40, 'b'*40, required, [], promotion=True)
+
     def test_duplicate_check_name_cannot_hide_failure(self):
         s=self.state();s['statusCheckRollup'].append({'name':'test','status':'COMPLETED','conclusion':'FAILURE'})
         with self.assertRaises(DeliveryError):merge_ready(s,'a'*40,'b'*40,['test'],[])
