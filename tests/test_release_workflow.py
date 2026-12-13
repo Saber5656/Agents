@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 
 import yaml
@@ -18,6 +19,10 @@ def test_workflow_runs_only_for_release_and_rejects_impostor_heads():
     jobs = workflow['jobs']
     for name in ('tests', 'dashboard'):
         assert jobs[name]['needs'] == 'release-source'
+        actions = [step for step in jobs[name]['steps'] if 'uses' in step]
+        assert all(re.fullmatch(r'actions/[^@]+@[a-f0-9]{40}', step['uses']) for step in actions)
+        checkout, = (step for step in actions if step['uses'].startswith('actions/checkout@'))
+        assert checkout.get('with', {}).get('persist-credentials') == 'false'
     guard = jobs['release-source']['steps'][0]
     assert guard['env']['HEAD_REPO'] == '${{ github.event.pull_request.head.repo.full_name }}'
     for repo, branch, valid in [(REPO, 'main', True), (REPO, 'task', False), ('fork/Agents', 'main', False)]:
