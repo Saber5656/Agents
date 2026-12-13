@@ -346,3 +346,37 @@ def test_real_cli_queue_patch_lost_response_and_partial_batch_scoped_restore(cli
     with pytest.raises(helper.RollbackDrift):
         helper.prepare_scoped_restore(changed, before, after)
     assert json.loads(state.read_text()) == second  # proposing recovery never writes
+
+
+def test_custom_release_dry_run_names_the_real_target_and_preserves_payload(cli):
+    run, root, _ = cli
+    payload = root / "release.json"
+    body = {"name": "Promote through CI", "target": "branch", "enforcement": "active",
+            "bypass_actors": [], "conditions": {"ref_name": {"include": ["refs/heads/release"], "exclude": []}},
+            "rules": [{"type": "non_fast_forward"}, {"type": "deletion"},
+                      {"type": "required_status_checks", "parameters": {"required_status_checks":
+                          [{"context": "release-source", "integration_id": 15368}]}}]}
+    payload.write_text(json.dumps(body))
+    binding = root / "custom-context.json"
+    result = run("--operation", "create", "--payload-in", str(payload),
+                 "--context-out", str(binding), "--executor-surface", "codex-app")
+    assert result.returncode == 0, result.stderr
+    assert "default-branch ruleset" not in result.stdout
+    assert "Promote through CI" in result.stdout and "refs/heads/release" in result.stdout
+    assert "release-source" in result.stdout and "15368" in result.stdout
+    assert json.loads(payload.read_text()) == body and not (root / "calls").exists()
+    result = apply(cli, payload, binding)
+    assert result.returncode == 0, result.stderr
+    actual = json.loads((root / "ruleset-state.json").read_text())
+    assert actual["conditions"] == body["conditions"] and actual["rules"] == body["rules"]
+
+
+def test_custom_preview_escapes_line_breaks_and_terminal_controls(cli):
+    run, root, _ = cli
+    path = root / "test.json"
+    path.write_text(json.dumps({"name": "example\nfake-name", "target": "branch",
+                                "enforcement": "active\nfake-row\x1b", "rules": []}))
+    result = run("--operation", "create", "--payload-in", str(path))
+    assert result.returncode == 0
+    assert "\nfake" not in result.stdout and "\x1b" not in result.stdout
+    assert r"active\nfake-row\u001b" in result.stdout

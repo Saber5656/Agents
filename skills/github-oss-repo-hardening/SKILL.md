@@ -35,8 +35,11 @@ argument-hint: "[owner/repo または repository 作成方針]"
   `$AGENTS_ROOT/docs/git-delivery.md`。他プロジェクトにジョブ名を流用しない。
 - **main にも PR が必要なプロジェクト**。既存の制約を尊重する。
   [既定ブランチ保護とマージキュー](references/pr-ruleset.md)、
-  `scripts/apply-default-branch-ruleset.py` とそのテンプレートはこの方式専用。
-  上記の直接反映方式には適用しない。
+  既定の自動生成テンプレートはこの方式専用。直接反映方式には適用しない。
+
+`scripts/apply-default-branch-ruleset.py` は `--payload-in` の指定時だけ、
+用意した JSON の対象とルールをそのまま使う。直接反映方式では、ブランチごとに
+別のファイルを指定し、適用前の確認と実行で同じ入力と認証元を使う。
 
 どちらもルールセット、上位組織のルール、従来の保護設定を合わせて確認する。
 既存設定は変更対象だけを修正する。取得できない設定を「なし」とみなさない。

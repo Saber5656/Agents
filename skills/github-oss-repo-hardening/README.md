@@ -9,7 +9,7 @@ Public-first GitHub OSS repository hardening workflow.
 - Separates manual UI, read-only audit, dry-run, and approved mutation.
 - Covers Rulesets, merge queue, Actions permissions, fork PRs, Dependabot, CodeQL, secret scanning, CODEOWNERS, and release safety.
 - Treats token handling as high risk.
-- Provides a dry-run/apply helper for standard default-branch Rulesets.
+- Previews and applies the default template or an explicit branch ruleset file.
 - Guides individual-account Advanced Security setup through GitHub UI instead of requiring strong `gh` mutation permissions.
 
 ## Quick Use
