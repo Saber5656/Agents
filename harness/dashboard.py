@@ -22,6 +22,13 @@ FINISHED = {'complete', 'verified', 'published', 'merged', 'usable'}
 MAX_EVIDENCE_BYTES = 1_000_000
 
 
+def _display_time(source):
+    stamp = source.get('updated_at')
+    if source.get('lifecycle') in {'running', 'activity_unconfirmed', 'in_progress'}:
+        return source.get('activity', {}).get('observed_at', stamp)
+    return stamp
+
+
 def _time(value):
     if not isinstance(value, str):
         return None
@@ -144,7 +151,7 @@ class Dashboard:
         now = datetime.now(timezone.utc)
         tasks, registry, seen = [], {}, set()
         ordered = sorted(report.get('tasks', []), key=lambda t: (
-            _time(t.get('updated_at')) or datetime.min.replace(tzinfo=timezone.utc),
+            _time(_display_time(t)) or datetime.min.replace(tzinfo=timezone.utc),
             str(t.get('task_id', ''))), reverse=True)
         for source in ordered:
             task_id = source.get('task_id')
@@ -152,7 +159,8 @@ class Dashboard:
                 continue
             seen.add(task_id)
             title = str(source.get('purpose') or 'Earlier task')
-            when = _time(source.get('updated_at'))
+            timestamp = _display_time(source)
+            when = _time(timestamp)
             freshness = ('unknown' if when is None else 'future' if when > now else
                          'fresh' if now - when <= timedelta(hours=24) else 'old')
             lifecycle = source.get('lifecycle') or 'unknown'
@@ -165,6 +173,7 @@ class Dashboard:
             evidence = [self._evidence_item(link, registry) for link in dict.fromkeys(
                 link for link in links if isinstance(link, str))]
             status_label = {
+                'activity_unconfirmed': 'Activity unconfirmed',
                 'running': 'In progress', 'awaiting_user': 'Decision needed',
                 'held': 'Cost or security hold', 'permission_denied': 'Permission denied',
                 'auth_failed': 'Sign-in needed', 'quality_failed': 'Checks need attention',
@@ -176,7 +185,7 @@ class Dashboard:
                           'next_action': (None if lifecycle in FINISHED or category == 'closed' else
                                           'Wait for the next recorded update.' if lifecycle == 'running' else
                                           source.get('next_action')),
-                          'updated_at': source.get('updated_at'), 'freshness': freshness,
+                          'updated_at': timestamp, 'freshness': freshness,
                           'category': category, 'evidence': evidence})
         sources = []
         warnings = []

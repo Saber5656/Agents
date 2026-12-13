@@ -1,7 +1,7 @@
 """Read-only aggregation of local task, service, and execution state."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
 import re
@@ -459,6 +459,23 @@ def _service_view(connection):
             "updates": updates, "attempts": attempts}
 
 
+def _activity(task_stamp, jobs, now):
+    """Report record freshness only. Never infer process death or schedule a retry."""
+    stamps = [task_stamp]
+    source = "task"
+    active = True
+    if jobs:
+        latest = jobs[-1]
+        source = "service"
+        active = latest["state"] in {"running", "verifying", "reconciling"}
+        stamps = [latest.get("updated_at")]
+        stamps.extend(update.get("created_at") for update in latest.get("updates", []))
+    last = max(filter(None, map(_parse_time, stamps)), default=None)
+    recent = last is not None and timedelta() <= now - last <= timedelta(hours=24)
+    return {"source": source, "observed_at": last.isoformat() if last else None,
+            "recent": recent and active}
+
+
 def _merge_service_progress(tasks, service):
     """Overlay persisted worker progress without allowing it to fake acceptance."""
     surfaced = set()
@@ -473,6 +490,7 @@ def _merge_service_progress(tasks, service):
              "result": attempt.get("result", {})}
             for job in jobs for attempt in job.get("attempts", [])
         ]
+        task["activity"] = _activity(task["updated_at"], jobs, _now())
         if not jobs:
             continue
         latest = jobs[-1]
@@ -509,6 +527,7 @@ def _chat_progress(tasks, lifecycle_path):
     path = Path(lifecycle_path)
     source = {"state": "uncertain", "path": str(path)}
     pending = []
+    unlinked = []
     try:
         if path.is_symlink() or not path.is_file() or is_dataless(path):
             return source
@@ -541,15 +560,17 @@ def _chat_progress(tasks, lifecycle_path):
                     return source
                 state = record.get("state")
                 if state in ("creating", "pending", "ambiguous"):
-                    pending.extend((task, {"work_unit": key, "operation": name, "state": state})
-                                   for task in linked)
+                    operation = {"work_unit": key, "operation": name, "state": state}
+                    if not linked:
+                        unlinked.append(operation)
+                    pending.extend((task, operation) for task in linked)
                 elif state not in ("not_created", "ready", "archived"):
                     return source
     except (OSError, ValueError):
         return source
     for task, operation in pending:
         task["chat_reconciliation"].append(operation)
-    return {**source, "state": "available"}
+    return {**source, "state": "available", "unlinked": unlinked}
 
 
 def build_status(*, db_path=None, service_db_path=None, agents_root=None, lifecycle_path=None):
@@ -587,13 +608,36 @@ def build_status(*, db_path=None, service_db_path=None, agents_root=None, lifecy
         uncertainties.append("service store is unreadable")
 
     surfaced = _merge_service_progress(tasks, service)
+    delivery_sources_known = not uncertainties
     lifecycle_source = _chat_progress(tasks, lifecycle_path)
     if lifecycle_source["state"] == "uncertain":
         uncertainties.append("requested chat lifecycle records could not be verified")
 
-    next_actions = []
+    unlinked = lifecycle_source.get("unlinked", [])
+    next_actions = [
+        {"work_unit": item["work_unit"],
+         "action": f"reconcile chat {item['operation']} for {item['work_unit']}"}
+        for item in unlinked
+    ]
     counts = {}
     for task in tasks:
+        activity = task["activity"]
+        if task["lifecycle"] in {"running", "in_progress"} and not activity["recent"]:
+            task["lifecycle"] = "activity_unconfirmed"
+            task["next_action"] = (
+                f"inspect the {activity['source']} record ({activity['observed_at'] or 'unknown time'}) "
+                "and confirm worker state and existing effects before retrying"
+            )
+        gaps = []
+        if task["stages"]["acceptance"] != "verified":
+            gaps.append("acceptance")
+        if not task["completion_evidence"]:
+            gaps.append("completion")
+        if task["stages"]["publication"] == "unknown":
+            gaps.append("publication")
+        task["verification_gaps"] = gaps
+        if gaps and task["lifecycle"] in {"awaiting_verification", "needs_verification"}:
+            task["next_action"] = "verify evidence for " + ", ".join(gaps)
         counts[task["lifecycle"]] = counts.get(task["lifecycle"], 0) + 1
         if task["next_action"]:
             next_actions.append({"task_id": task["task_id"], "action": task["next_action"]})
@@ -610,12 +654,15 @@ def build_status(*, db_path=None, service_db_path=None, agents_root=None, lifecy
         if item["id"] not in surfaced:
             next_actions.append({"job_id": item["id"], "action": _auth_next_action(item)})
     finished = {"complete", "verified", "published", "merged", "usable"}
-    complete = bool(tasks) and not uncertainties and all(
-        not task["chat_reconciliation"] and task["lifecycle"] in finished for task in tasks
+    delivery_verified = bool(tasks) and delivery_sources_known and all(
+        task["lifecycle"] in finished and not task["verification_gaps"] for task in tasks
     ) and all(
         requirement["acceptance_state"] == "verified" for requirement in requirements
     )
+    complete = (delivery_verified and not uncertainties and not unlinked
+                and not any(task["chat_reconciliation"] for task in tasks))
     return {
+        "delivery_verified": delivery_verified,
         "read_only": True, "generated_at": _now().isoformat(), "complete": complete,
         "uncertain": bool(uncertainties), "uncertainties": uncertainties,
         "sources": {"tasks": task_source, "service": service_source, "lifecycle": lifecycle_source},
@@ -637,5 +684,5 @@ def emit_status(report, *, as_json=False):
     for task in report["tasks"]:
         lines.append(f"{task['task_id']}  {task['lifecycle']}  {task['purpose']}")
     for action in report["next_actions"]:
-        lines.append(f"next: {action.get('task_id', action.get('job_id'))}  {action['action']}")
+        lines.append(f"next: {action.get('task_id', action.get('job_id', action.get('work_unit')))}  {action['action']}")
     return "\n".join(lines)

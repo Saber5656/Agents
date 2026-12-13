@@ -87,6 +87,12 @@ class DashboardTests(unittest.TestCase):
         self.assertIsNone(rows['done']['next_action'])
         self.assertEqual(rows['cancelled']['category'], 'closed')
 
+    def test_order_matches_displayed_service_time(self):
+        tasks = [self.task(task_id='recent', updated_at='2020-01-01T00:00:00Z',
+                           activity={'observed_at': self.now.isoformat()}),
+                 self.task(task_id='older', updated_at='2021-01-01T00:00:00Z')]
+        self.assertEqual(self.refresh(self.report(tasks))['tasks'][0]['id'], 'recent')
+
     def test_permission_and_cost_holds_are_separate_from_sign_in(self):
         states = {'permission_denied': 'Permission denied', 'held': 'Cost or security hold',
                   'auth_failed': 'Sign-in needed'}

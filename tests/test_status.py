@@ -2,6 +2,7 @@ import io
 import json
 import os
 from pathlib import Path
+from datetime import datetime, timezone
 import sqlite3
 import hashlib
 import tempfile
@@ -407,7 +408,8 @@ class StatusTests(unittest.TestCase):
         self.assertFalse(view["stages"]["usable"])
         self.assertEqual(len(result["next_actions"]), 1)
         with sqlite3.connect(db) as conn:
-            conn.execute("UPDATE service_jobs SET state='verifying'")
+            conn.execute("UPDATE service_jobs SET state='verifying', updated_at=?",
+                         (datetime.now(timezone.utc).isoformat(),))
         refreshed = build_status(db_path=self.db, service_db_path=db)
         self.assertEqual(refreshed["service"]["auth_required"], [])
         self.assertEqual(refreshed["tasks"][0]["lifecycle"], "running")
@@ -483,6 +485,15 @@ class StatusTests(unittest.TestCase):
                           task_ids=[task["id"]])
         return registry
 
+    def test_unlinked_pending_chat_blocks_only_overall_completion(self):
+        registry = self.task_with_registry()
+        registry.claim_chat_create("unit", "private")
+        registry.update("unit", lambda unit: unit.update(task_ids=[]))
+        result = build_status(db_path=self.db, lifecycle_path=registry.path)
+        self.assertTrue(result["delivery_verified"])
+        self.assertFalse(result["complete"])
+        self.assertIn("reconcile chat create for unit", emit_status(result))
+
     def test_pending_chat_keeps_verified_product_separate_from_delivery(self):
         registry = self.task_with_registry()
         registry.claim_chat_create("unit", "private prompt")
@@ -493,6 +504,8 @@ class StatusTests(unittest.TestCase):
         before = {f.name: f.read_bytes() for f in self.vault.iterdir() if f.is_file()}
         view = build_status(db_path=self.db, lifecycle_path=registry.path)
         self.assertFalse(view["complete"])
+        self.assertTrue(view["delivery_verified"])
+        self.assertEqual(view["tasks"][0]["verification_gaps"], [])
         self.assertEqual(view["tasks"][0]["lifecycle"], "verified")
         self.assertEqual(view["tasks"][0]["chat_reconciliation"], [
             {"work_unit": "unit", "operation": "create", "state": "pending"}])
@@ -530,6 +543,7 @@ class StatusTests(unittest.TestCase):
                 result = build_status(db_path=self.db, lifecycle_path=path)
                 self.assertTrue(result["uncertain"])
                 self.assertFalse(result["complete"])
+                self.assertTrue(result["delivery_verified"])
                 self.assertEqual(path.exists(), content is not None)
                 self.assertFalse(path.with_suffix(".json.lock").exists())
         registry.update("unit", lambda u: u.update(repository="another/repo"))
