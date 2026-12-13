@@ -34,14 +34,30 @@ def test_both_rulesets_preserve_history_and_only_release_needs_the_ci_jobs():
         assert payload['bypass_actors'] == []
         assert payload['conditions'] == {'ref_name': {'include': [f'refs/heads/{branch}'], 'exclude': []}}
         rules = {r['type']: r.get('parameters', {}) for r in payload['rules']}
+        assert len(rules) == len(payload['rules'])
         base = {'deletion', 'non_fast_forward'}
         if branch == 'main':
             assert set(rules) == base
             continue
         assert set(rules) == base | {'pull_request', 'required_status_checks'}
-        assert rules['pull_request']['allowed_merge_methods'] == ['merge']
-        assert rules['pull_request']['required_review_thread_resolution'] is True
-        checks = rules['required_status_checks']
-        assert checks['strict_required_status_checks_policy'] is False
-        assert {(c['context'], c['integration_id']) for c in checks['required_status_checks']} == {
-            (name, 15368) for name in jobs}
+        # Keep server defaults explicit for the hardening tool's exact readback.
+        expected_pr = {
+            'allowed_merge_methods': ['merge'],
+            'dismiss_stale_reviews_on_push': True,
+            'require_code_owner_review': False,
+            'require_extra_approval_for_unattributed_changes': True,
+            'require_last_push_approval': False,
+            'required_approving_review_count': 0,
+            'required_review_thread_resolution': True,
+            'required_reviewers': [],
+        }
+        expected_checks = {
+            'strict_required_status_checks_policy': False,
+            'do_not_enforce_on_create': False,
+            'required_status_checks': [{'context': name, 'integration_id': 15368}
+                                       for name in ('release-source', 'tests', 'dashboard')],
+        }
+        assert {item['context'] for item in expected_checks['required_status_checks']} == set(jobs)
+        for name, expected in [('pull_request', expected_pr), ('required_status_checks', expected_checks)]:
+            # Compare JSON types as well as values (Python considers True equal to 1).
+            assert json.dumps(rules[name], sort_keys=True) == json.dumps(expected, sort_keys=True)
