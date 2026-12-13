@@ -57,6 +57,14 @@ class InstructionsTest(unittest.TestCase):
         for term in ('COMMON-AGENTS.md','AGENTS_VAULT_ROOT','environment.env','lead','full','resume'):
             self.assertIn(term,text)
         self.assertNotIn('/Users/',text)
+    def test_native_entrypoint_keeps_policy_and_model_choices_in_shared_files(self):
+        text = bootstrap()
+        self.assertIn('CURRENT-WORKFLOW.md', text)
+        self.assertIn('unless the user explicitly requests', text)
+        self.assertNotIn('gpt-', text)
+        self.assertNotIn('Sonnet', text)
+        self.assertNotIn('Saihai', text)
+
     def test_migrates_japanese_managed_rules_without_changing_user_content(self):
         legacy='<!-- agents:begin -->\n日本語で応答する。\n<!-- agents:end -->'
         paths=['.codex/AGENTS.md','.claude/CLAUDE.md','.config/devin/AGENTS.md',

@@ -11,10 +11,9 @@ allowed-tools: Read, Write, Bash, Glob
 argument-hint: "[additional notes]"
 ---
 
-Use clear English for the summary, headings, new filename and completion reply,
-even when the original conversation is Japanese. Follow
-`$AGENTS_ROOT/policies/communication.md`. Preserve original messages and raw
-records in their source language; a summary does not replace those records.
+Default to English for the summary, headings and new filename. Honor an
+explicit artifact language and follow `$AGENTS_ROOT/policies/communication.md`
+for the reply. Keep original messages and records in their source language.
 
 このスキルが、プロンプトアーカイブの保存先・frontmatter・命名規則・機密情報マスクの責務を持つ。ルートの startup instructions に同じ詳細を重複して書かないこと。
 

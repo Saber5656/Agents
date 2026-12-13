@@ -1,10 +1,8 @@
-# Agents repository entrypoint
+# Agents repository
 
-Read `COMMON-AGENTS.md` and `skills/CURRENT-WORKFLOW.md` in full before working.
-They are the canonical operating instructions for every agent using this repository.
-Use the native agent that received the user's request as the lead.
+Read `COMMON-AGENTS.md` and `skills/CURRENT-WORKFLOW.md` in full once.
+Use the existing environment described in `docs/cross-agent-instructions.md`.
 
-Resolve the existing environment through `~/.config/agents/environment.env` when
-`AGENTS_ROOT`, `SKILLS_ROOT`, or `AGENTS_VAULT_ROOT` is unset. Never invent a new Vault.
-A checkout on another machine needs its own explicit environment setup; see
-`docs/cross-agent-instructions.md`. Record available visible context in that Vault.
+For harness changes run `python3 -m harness benchmark` between iterations and
+`python3 scripts/validate.py` on the finished revision. Ordinary publication
+uses the static checks in `policies/repository-delivery.md`.
