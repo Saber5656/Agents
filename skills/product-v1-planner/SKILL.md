@@ -19,7 +19,7 @@ argument-hint: "[repository and mode: proposal | audit | apply]"
 
 1つのproduct repositoryについて、v1の「何を完成とするか」と「どの作業単位で完成させるか」を同じ根拠から設計する。提案・監査と明示された書き込み依頼を分け、草案を無断で正本化しない。
 
-詳細な成果物と受入条件は [planning-contract.md](references/planning-contract.md) を読む。旧Decision Manifestとauthority/approval chainは歴史資料であり、現在の実行に必要な入力ではない。
+詳細な成果物と受入条件は [planning-contract.md](references/planning-contract.md) を読む。
 
 ## Scope
 
@@ -89,7 +89,7 @@ Apply only an explicit user/caller request. Before any write:
 2. Re-read each requested target and its expected state immediately before mutation. Re-fetch an Issue snapshot when the caller explicitly requests derived Issue changes.
 3. Resolve targets beneath the repository root, reject escaping or symlinked paths, and stop on missing, changed, or ambiguous inputs. Never rebase intent automatically.
 
-Write only exact requested targets, using a same-directory temporary file and atomic replacement. Documentation writes do not imply Issue creation or update authority. Complete planning units are recorded in the current task system (#67); Issueization (#69) owns derived Issue creation. Recheck existence and expected bytes at the write boundary, idempotently skip an already-applied result, and fail closed on every other mismatch.
+Write only exact requested targets, using a same-directory temporary file and atomic replacement. Documentation writes do not imply Issue creation or update authority. Complete planning units are recorded in the current task system; Issueization owns derived Issue creation. Recheck existence and expected bytes at the write boundary, idempotently skip an already-applied result, and fail closed on every other mismatch.
 
 Do not treat a prior validation result as a reusable write capability. Abort if the resolved path or inode changes between observation and mutation.
 
@@ -98,12 +98,12 @@ Return an applied/skipped/blocked mapping. Partial failure is resumable evidence
 ## Planning Workflow
 
 1. Inventory facts and source precedence without inventing decisions.
-2. Define v1 completion in observable product terms.
+2. Start from the user's first useful result. Describe the shortest real journey, a likely failure and recovery. Decide which visible result, saved state or playback will prove it on the intended device or medium. For a new UI or redesign follow `$AGENTS_ROOT/policies/product-design.md` before sketching a prototype.
 3. Record material choices in the Decision Ledger; when a requirement changes, retain the prior statement and rationale when supplied, add the newly accepted scope as a linked entry, and route unresolved material product/architecture/security choices to the declared `caller | user` owner. Mark an unavailable prior rationale as unknown; an explanation for archiving the old entry is not its original product rationale. Requirements already explicit in the input stay accepted. Assign ordinary schema and implementation details to the implementing agent rather than requesting caller confirmation.
 4. Draft DESIGN around domain, states, interfaces, data, permissions, failures, observability, validation, and non-goals appropriate to the product.
 5. Draft Issues small enough for another agent to implement from the Issue alone. Each Issue includes Summary, Context, Scope, Detailed Requirements, Acceptance Criteria, Validation, Dependencies, Non-goals, and Design References.
 6. Build a bidirectional coverage map and dependency DAG. Every v1 requirement must be implemented or explicitly deferred with its rationale and owner.
-7. Add whole-product validation that proves the Issues compose into v1, not merely that each local task passes.
+7. Rehearse that journey across features on the same build with realistic data and record the least convincing step. Include cancellation, error recovery and reopening saved work when relevant. A test plan names the evidence still needed. Reserve verified outcomes for an observed run.
 8. Run the selected mode's read or write checks and return the typed result.
 
 For agent/tool products, cover permission boundaries, threat/abuse cases, auditability, and failure containment. For distributed/realtime products, cover state machines, message/order semantics, sequences, retries, partitions, and recovery. Do not add those structures mechanically to a simple local product.

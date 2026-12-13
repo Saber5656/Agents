@@ -36,7 +36,7 @@ Repositoryに結び付かないconcept proposalは `evidence_binding: unbound_co
 - docsの書き込みはIssue作成・更新を許可しない
 - 同じafter stateならskipし、それ以外の差分は停止して再評価する
 - ファイルは同一ディレクトリのtemporary fileからatomic replaceし、観測と書き込みの間にpath/inodeが変われば停止する
-- planningはcomplete unitsを現在のtask system（#67）へ記録できるが、派生GitHub Issueの作成はIssueization（#69）の責務とする
+- planningはcomplete unitsを現在のtask systemへ記録できるが、派生GitHub Issueの作成はIssueizationの責務とする
 - product code、commit、push、PR、merge、release、公開操作はこのskillの責務外
 
 部分失敗は証跡として保持し、rollbackや範囲拡大の理由にしない。結果は `applied`、`skipped`、`blocked` を対象ごとに返す。

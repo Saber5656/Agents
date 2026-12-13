@@ -84,6 +84,17 @@
       "expected_output": "Applies only the explicitly requested docs change, keeps Issueization as the derived Issue owner, and records the stale Issue as blocked without broadening scope.",
       "files": [],
       "expectations": ["Applies canonical docs before any derived handoff", "Does not perform an Issue mutation from planning", "Returns an applied/skipped/blocked mapping"]
+    },
+    {
+      "id": 13,
+      "prompt": "Audit this offline notes app plan. The create, retry and display screens each have a passing test. A train passenger edits a note in a tunnel, reconnects, then relaunches. No integrated test has run. Is v1 proven?",
+      "expected_output": "Trace the saved note through the interruption and relaunch on the same build. Record the coverage gap and an observable recovery test without editing the plan.",
+      "files": [],
+      "expectations": [
+        "Uses realistic content and a single build through failure, retry and reopening",
+        "Requires exactly one note with the edited content after relaunch",
+        "Separates proposed evidence from observed outcomes and keeps the audit read-only"
+      ]
     }
   ]
 }
