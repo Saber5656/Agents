@@ -39,7 +39,7 @@ Report the least expensive test that can answer the question, including billable
 1. Use the shortest supported interval that contains anticipation, movement, contact and recovery, often 4–6 seconds. Start with original inputs. Keep character, wardrobe, location, lens, lighting, movement direction and end pose in a shot log. Store job identifiers and settings privately for reproducibility.
 2. Inspect at normal speed and around contact frame by frame. Check anatomy, gaze, inertia, occlusion, continuity and a visible reaction. If motion fails, simplify the beat or split on action. Change one variable per retry, track the actual cost and stop at the approved ceiling.
 3. Mark music cues from the waveform and listening. Align contact with the audible attack, allow space before the strongest drop, and check bass on headphones and small speakers. Use the [shot and delivery checks](references/production.md) for frame math, mix and export.
-4. Expand only after the test passes. Reuse approved references within scope, assemble the shots, render and inspect the actual deliverable. Keep originals and edit decisions separate from exports.
+4. Expand after the test passes. Carry the chosen format, frame rate, duration, audio and hardest-shot criteria into export. Check the final file against them. Watch the full cut at normal speed with sound, including the first and last beats. Revisit transitions, character continuity and sync across shot boundaries. Record the export identity and any unverified portion. Keep originals and edit decisions separate from exports.
 
 ## 5. Report the decision or result
 

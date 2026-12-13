@@ -51,6 +51,17 @@
         "Uses the existing deterministic Three.js route and a timeline or encoder",
         "Computes zero-based frames 60 and 144"
       ]
+    },
+    {
+      "id": 6,
+      "prompt": "The hero shot looks right in isolation. At the cut a hand swaps sides and the sound lands three frames late. We have seven seconds to deliver at 24 fps. Is this the final master?",
+      "expected_output": "Inspect the actual export, fix continuity and the 125 ms sync error, then recheck this cut in the whole sequence.",
+      "files": [],
+      "assertions": [
+        "Checks motion and identity on both sides of the cut and times the sound against the same export",
+        "Watches the re-export at normal speed with sound, including the opening and end",
+        "Names the file or digest reviewed and any playback limits"
+      ]
     }
   ]
 }
