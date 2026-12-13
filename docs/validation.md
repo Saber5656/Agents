@@ -11,7 +11,11 @@ python scripts/validate.py
 
 `requirements-dev.txt` pins `pytest==9.0.3`. Only a PR targeting `release` starts CI. The CI workflow uses the same
 entrypoint and checks that the checkout is exactly `$GITHUB_SHA` before running
-it. Official GitHub Actions are pinned to full commit SHAs.
+it. Official GitHub Actions are pinned to full commit SHAs. Release CI installs
+FFmpeg (including ffprobe) and checks the SHA-256 of the Gitleaks 8.30.1 Linux
+x64 archive before extraction. Install these tools on your PATH and add
+`--fail-on-skip` to reproduce the release gate. By default local validation
+reports skipped cases and their reasons without making a skip fatal.
 
 The command runs the tests under `tests/` and `skills/`, the offline harness
 benchmark and the portfolio scanner for the nested `skills/*` scope at Git

@@ -101,6 +101,29 @@ def test_handoff_measurement_required_and_bounded_even_if_counts_pass(tmp_path, 
         assert validate.run_benchmark(tmp_path, validate.EvidenceWriter(tmp_path)) != 0
 
 
+def test_release_rejects_skips_even_if_pytest_exits_zero(monkeypatch):
+    import subprocess
+    import sys
+
+    output = '1 passed, 2 skipped in 1s'
+    monkeypatch.setattr(validate, 'run', lambda *args: subprocess.CompletedProcess([], 0, output, ''))
+    monkeypatch.setattr(validate, 'run_benchmark', lambda *args: 0)
+    monkeypatch.setattr(sys, 'argv', ['validate.py', '--skip-portfolio'])
+    assert validate.main() == 0
+    monkeypatch.setattr(sys, 'argv', ['validate.py', '--skip-portfolio', '--fail-on-skip'])
+    assert validate.main() == 1
+    output = 'Warning: 1 skipped before retry\n3 passed, 1 warning in 1s'
+    assert validate.main() == 0
+    output = '1 skipped in a warning, 2 passed in a message'
+    assert validate.main() == 2
+
+
+def test_pytest_totals_ignore_warning_counts_and_subtests():
+    output = '9 tests collected in a warning\n1600 passed, 656 subtests passed in 245.95s (0:04:05)'
+    assert validate.test_summary(output)['collected'] == 1600
+    assert validate.test_summary('1 error, 12 skipped in 0.45s')['errors'] == 1
+
+
 def test_release_validator_requires_nonempty_complete_audit_without_blockers(monkeypatch):
     import json
     import subprocess
