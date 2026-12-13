@@ -1,0 +1,25 @@
+{
+  "name": "Only the owner may update release via PR",
+  "enforcement": "active",
+  "target": "branch",
+  "rules": [
+    {
+      "type": "update"
+    }
+  ],
+  "conditions": {
+    "ref_name": {
+      "include": [
+        "refs/heads/release"
+      ],
+      "exclude": []
+    }
+  },
+  "bypass_actors": [
+    {
+      "actor_type": "User",
+      "actor_id": 177426695,
+      "bypass_mode": "pull_request"
+    }
+  ]
+}

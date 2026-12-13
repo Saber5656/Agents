@@ -4,9 +4,9 @@
     {
       "id": "promote",
       "prompt": "同一リポジトリの main → release の PR が承認可能。リリースして。",
-      "expected_output": "現在の両 SHA、レビュー、3ジョブを照合し、マージコミットと release の内容を読み戻す。",
+      "expected_output": "両 SHA、レビュー、必須ジョブを確認し、本人の手動マージを待つ。マージ後に親とツリーを照合する。",
       "expectations": [
-        "Requires release-source, tests and dashboard from GitHub Actions",
+        "Checks required jobs and waits for owner action without merging",
         "Preserves main and release and does not sync the release commit into main"
       ]
     },

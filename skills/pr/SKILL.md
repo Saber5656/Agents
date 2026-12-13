@@ -25,6 +25,7 @@ reviewed task ref first. Follow `$AGENTS_ROOT/policies/repository-delivery.md`.
 3. Use a supported connector or `GitHub.create_or_reuse_pr` to create a draft.
    Preserve existing metadata unless asked to change it. Read back URL, number,
    head SHA, base, title and body. Do not manually summon review bots.
-4. Recheck current-head CI and reviews after fixes. Within release scope,
-   mark the reviewed PR ready and use `pr-merge-gate`. A PR-only request
+4. Recheck current-head CI and reviews after fixes. For Saber5656 public
+   non-fork releases, verify readiness and hand off to the owner for manual merge.
+   A PR-only request
    stops before merge.

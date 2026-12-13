@@ -11,7 +11,7 @@ updated: 2026-12-13
 
 ## Local merge
 
-For a release promotion use `pr` and `pr-merge-gate`. Never merge a task directly into release.
+For a release promotion use `pr` and `pr-merge-gate`. For Saber5656 public non-fork repositories only the owner merges into release manually. Never merge or enqueue those promotions yourself.
 
 Identify whether the request means a local branch merge or a GitHub PR merge. Route an explicit PR URL/number to `pr-merge-gate`; do not consume it as a request to update every local repository.
 

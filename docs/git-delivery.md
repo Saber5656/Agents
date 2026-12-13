@@ -50,16 +50,12 @@ with a distinct, optional check name is exempt. Both the PR and the latest
 check run on this head must confirm the skip. Every required job must succeed.
 Failed, pending or ambiguous observations still block the merge.
 
-```sh
-python3 -m harness.delivery merge --repo Saber5656/Agents --pr "$number" \
-  --branch release --merge-method merge --head "$main_oid" --base "$release_oid"
-```
-
-Record the merge SHA and verify the remote release tree against the promoted
-tree. The helper verifies both parents against the reviewed revisions,
-including on recovery. Do not synchronize main to the release merge commit. Reobserve
-on uncertain responses. GitHub pins the expected head. The base and thread
-observations cannot be locked atomically with that operation.
+Hand the PR and both SHAs to the owner. Immediately before manually merging,
+the owner must compare both live SHAs with the handoff. If either has changed,
+stop for a fresh review and checks. Never use an agent,
+auto-merge or a merge queue to promote. After the owner merges, verify
+the two parents against the reviewed release and main revisions and compare
+the release tree with main at the reviewed SHA. Keep both branches.
 
 ## Repository settings
 
@@ -69,13 +65,14 @@ Changing files alone does not apply settings. With repository administration
 write access compare effective rules, existing rule IDs and classic protection
 before creating or updating only the matching rules. Verify again after writing.
 
-Both block deletion and force pushes. Release requires a merge PR, resolved
+Both block deletion and force pushes. The separate [owner rule](../.github/rulesets/release-owner.json)
+restricts updates to the owner's GitHub identity via PR. Keep this exception
+isolated from required checks, review and history protection. Release requires a merge PR, resolved
 discussions and all three jobs from the GitHub Actions app. No extra approver
 is required. Leave strict up-to-date checks off so the previous release merge
 need not enter main. [Validation](../.github/workflows/validate.yml) listens
 only for PRs targeting release. Its first job rejects any other source before
 checking out code. A PR can modify its own workflow. Required job names and
-app IDs alone cannot authenticate its source branch. The merge helper checks
-the source repository, branch and head independently. Use it for promotion.
+app IDs alone cannot authenticate its source branch. Verify the source repository, branch and head independently before handoff.
 Changing main during an open promotion updates that PR and
 reruns its checks. Batch work before opening the PR to reduce CI runs.

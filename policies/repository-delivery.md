@@ -1,9 +1,30 @@
 # Delivery by task and release
 
-This is the default for projects adopting the two-branch workflow. It authorizes
-the coordinator to publish reviewed work to `Saber5656/Agents`. Elsewhere verify
-the project's instructions, destination, authorization and enforced rules first.
-A task assignment to a worker grants no remote writes.
+Use this workflow for current and new public, non-fork repositories owned
+by Saber5656. The coordinator may publish reviewed tasks to main. Keep
+private repositories, forks and other owners under their own policies.
+A worker has no remote write authority. Verify live permissions and rules.
+
+## Set up each new public repository
+
+Before the first push include [release verification](../docs/release-source.yml)
+as `.github/workflows/release-source.yml`. Use the same source check or an
+equivalent one if CI already exists. Run project CI on pull requests targeting
+release. Keep scheduled security scans and intentional tag workflows separate.
+Check hosting integrations before pushing. Never deploy from a task push.
+
+After the initial main push, create release at the verified main SHA once.
+Never reset an existing release. Apply the [main rules](../.github/rulesets/main.json)
+and adapt the [release rules](../.github/rulesets/release.json) to require
+`release-source` and the actual project jobs from GitHub Actions. Remove
+Agents-specific job names where absent. Use `github-oss-repo-hardening`
+to inspect inherited rules and reconcile settings. Disable auto-merge and
+automatic branch deletion. Apply the separate [owner update rule](../.github/rulesets/release-owner.json)
+after verifying the account ID. Only the owner's user ID may update release
+through a PR. Never add this exception to CI or history protection. Inventory
+write collaborators, apps and keys. Credentials acting as the owner cannot
+be distinguished from the owner by these rules. Verify effective rules, refs and
+workflow triggers before reporting setup complete. Do not publish a release.
 
 ## Finish a task
 
@@ -32,6 +53,10 @@ review findings. For Agents require `release-source`, `tests` and `dashboard`
 from GitHub Actions. If main changes, evaluate the new diff and wait for its
 checks. Resolve findings on main through the same task path.
 
-Merge with a merge commit and verify the resulting `release` revision. Keep both
-branches, never copy the release merge back to main. A promotion alone does not
-deploy the product. See [commands and rules](../docs/git-delivery.md).
+Hand the PR URL, current revisions, checks and open findings to the owner.
+Only the owner performs the manual merge commit on GitHub. Never merge,
+enqueue or enable auto-merge for release, even if every check passes.
+Ask the owner to compare both SHAs with the handoff immediately before merging.
+Any change needs fresh review and checks. After the owner merges, verify both parents and the release tree. Keep
+both branches and never copy the merge back into main. Check any deployment
+separately. See [commands and rules](../docs/git-delivery.md).

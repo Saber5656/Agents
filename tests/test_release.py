@@ -149,3 +149,25 @@ def test_pr_language_override_keeps_public_content_screening():
             client.create_or_reuse_pr(*args, head_oid=SHA, english=False,
                                       env={'DEMO_TOKEN': pr['body']})
         read.assert_called_once()
+
+
+@pytest.mark.parametrize("repo", [REPO, "Saber5656/Example"])
+def test_open_release_waits_for_owner_even_if_ready(repo):
+    client = delivery.GitHub(repo)
+    client.api = Mock(return_value=dict(private=False, fork=False))
+    pr = dict(state="OPEN", baseRefName="release", headRefName="main",
+              isCrossRepository=False, headRefOid=SHA)
+    with patch.object(client, "pr", return_value=pr), patch("harness.delivery.command") as send:
+        with pytest.raises(delivery.DeliveryError, match="manual"):
+            client.merge(7, SHA, BASE, "release")
+        send.assert_not_called()
+
+
+@pytest.mark.parametrize("private,fork", [(True, False), (False, True), (False, False)])
+def test_public_policy_scope(private, fork):
+    client = delivery.GitHub("Saber5656/Example")
+    with patch.object(client, "api", return_value=dict(private=private, fork=fork)):
+        assert client.owner_release_policy() == (not private and not fork)
+    with patch.object(client, "api", return_value={}):
+        with pytest.raises(delivery.DeliveryError):
+            client.owner_release_policy()

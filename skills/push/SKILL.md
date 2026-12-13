@@ -9,7 +9,7 @@ updated: 2026-12-13
 
 # push
 
-For `Saber5656/Agents` follow `$AGENTS_ROOT/policies/repository-delivery.md`.
+For public non-fork repositories owned by Saber5656 follow `$AGENTS_ROOT/policies/repository-delivery.md`.
 The coordinator pushes the exact reviewed local task SHA to `refs/heads/main`
 after local static checks and inspecting outgoing history. Verify origin's
 fetch and push URLs, any rewrites, the current remote base and fast-forward

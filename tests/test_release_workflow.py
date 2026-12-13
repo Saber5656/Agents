@@ -66,3 +66,13 @@ def test_both_rulesets_preserve_history_and_only_release_needs_the_ci_jobs():
         for name, expected in [('pull_request', expected_pr), ('required_status_checks', expected_checks)]:
             # Compare JSON types as well as values (Python considers True equal to 1).
             assert json.dumps(rules[name], sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+def test_owner_exception_only_applies_to_update_via_pr():
+    policy = json.loads((ROOT / '.github/rulesets/release-owner.json').read_text())
+    assert policy['target'] == 'branch' and policy['enforcement'] == 'active'
+    assert policy['conditions'] == {'ref_name': {'include': ['refs/heads/release'], 'exclude': []}}
+    assert policy['rules'] == [{'type': 'update'}]
+    assert policy['bypass_actors'] == [
+        {'actor_type': 'User', 'actor_id': 177426695, 'bypass_mode': 'pull_request'}
+    ]

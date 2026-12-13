@@ -19,6 +19,11 @@ review decisions and unresolved threads. Incomplete discovery or UNKNOWN
 mergeability calls for another observation. Repair accepted findings on the
 source branch and validate the changed diff. Re-read after any ref change.
 
+For Saber5656 public non-fork repositories, stop at handoff for release.
+Give the owner both SHAs to recheck before manually merging. Never merge,
+enqueue or enable auto-merge for these promotions.
+
+For other authorized merges follow the applicable project policy.
 Use `python3 -m harness.delivery merge --repo owner/repo --pr N --branch BASE_BRANCH --merge-method merge --head HEAD_SHA --base BASE_SHA`
 from the Agents checkout. Use the observed target and allowed strategy.
 Do not bypass protection or claim atomic base/merge-queue guarantees.

@@ -26,6 +26,10 @@ argument-hint: "[owner/repo または repository 作成方針]"
 
 ## ブランチ方針を先に選ぶ
 
+Saber5656 の公開リポジトリ（フォークを除く）は新規作成時にも
+`$AGENTS_ROOT/policies/repository-delivery.md` の初期設定を適用する。
+release への最終マージは本人が手動で行う。自動マージは無効にする。
+
 - **通常は main に直接反映し、リリースのみ PR**。この方式を採る場合、
   タスクごとにローカルの worktree を作る。レビューしたコミットに静的検査を行い、
   main に直接 push する。両ブランチで強制更新と削除を防ぎ、release だけに

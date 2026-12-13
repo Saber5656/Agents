@@ -10,7 +10,6 @@ from .runner import redact
 
 
 AGENTS_REPO = 'Saber5656/Agents'
-RELEASE_CHECKS = {'release-source', 'tests', 'dashboard'}
 
 
 class DeliveryError(ValueError):
@@ -262,7 +261,18 @@ class GitHub:
         if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+',repo):raise DeliveryError('Invalid repository')
         self.repo=repo
 
-    def api(self,path):return json.loads(command(['gh','api',f'repos/{self.repo}/{path}']))
+    def api(self, path):
+        return json.loads(command(['gh', 'api', f'repos/{self.repo}/{path}'.rstrip('/')]))
+
+    def owner_release_policy(self):
+        if self.repo.casefold() == AGENTS_REPO.casefold():
+            return True
+        if self.repo.split('/')[0].casefold() != 'saber5656':
+            return False
+        info = self.api('')
+        if not all(isinstance(info.get(key), bool) for key in ('fork', 'private')):
+            raise DeliveryError('Cannot establish release policy for this repository')
+        return not info['fork'] and not info['private']
 
     def pr(self,number):
         return json.loads(command(['gh','pr','view',str(number),'--repo',self.repo,'--json',
@@ -363,7 +373,7 @@ class GitHub:
         """Create/reconcile one PR whose readback is bound to reviewed ``head_oid``."""
         promotion = (head, base) == ('main', 'release')
         if not head or not base or head == base or (not promotion and (
-                head in ('main', 'master') or (self.repo == AGENTS_REPO and 'release' in (head, base)))):
+                head in ('main', 'master') or ('release' in (head, base) and self.owner_release_policy()))):
             raise DeliveryError('Provide a task branch and distinct base or promote main to release')
         oid(head_oid)
         public_text(title, env, english=english); public_text(body, env, english=english)
@@ -464,7 +474,7 @@ class GitHub:
         if merge_method not in merge_flags:
             raise DeliveryError('Unknown merge strategy')
         oid(head);oid(base)
-        promotion = self.repo == AGENTS_REPO and branch == 'release'
+        promotion = branch == 'release' and self.owner_release_policy()
 
         def verify_source(pr):
             if promotion and (pr.get('headRefName') != 'main'
@@ -490,15 +500,13 @@ class GitHub:
             if first['headRefOid'] != head or not first.get('mergeCommit'):
                 raise DeliveryError('Merged PR has different head or missing merge commit')
             return verified_result(first)
+        if promotion:
+            raise DeliveryError('Release requires a manual merge by the owner')
         required=self.required_checks(branch)
         threads=self.threads(number)
         current=self.pr(number)
         if current.get('baseRefName')!=branch:raise DeliveryError('PR targets a different branch')
         verify_source(current)
-        if promotion:
-            if merge_method != 'merge' or not RELEASE_CHECKS <= {
-                    item['context'] for item in required if item.get('app_id') == 15368}:
-                raise DeliveryError('Release requires a merge commit and all GitHub Actions checks')
         if any(isinstance(r,dict) and r.get('app_id') not in (None,-1) for r in required):
             current['checkRuns']=self.check_runs(head)
         fresh_threads=self.threads(number)
