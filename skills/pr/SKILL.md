@@ -26,6 +26,6 @@ reviewed task ref first. Follow `$AGENTS_ROOT/policies/repository-delivery.md`.
    Preserve existing metadata unless asked to change it. Read back URL, number,
    head SHA, base, title and body. Do not manually summon review bots.
 4. Recheck current-head CI and reviews after fixes. For Saber5656 public
-   non-fork releases, verify readiness and hand off to the owner for manual merge.
-   A PR-only request
-   stops before merge.
+   non-fork releases, mark the reviewed draft ready for review, recheck both
+   SHAs and all required jobs, then hand off to the owner for manual merge.
+   A PR-only request stops before merge.
