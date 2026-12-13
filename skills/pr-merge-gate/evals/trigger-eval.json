@@ -1,26 +1,98 @@
 [
-  {"query":"Use /pr-merge-gate with this finalized Saihai manifest and one-shot authorization.","should_trigger":true},
-  {"query":"Saihaiのfinalized merge-readiness envelopeを検証してPR mergeをhandoffして。","should_trigger":true},
-  {"query":"policy_merge_ready manifest digestとunused authorization IDを渡すのでmerge executorへ渡して。","should_trigger":true},
-  {"query":"Saihai validator済みのPR merge envelopeでatomic consume-and-mergeして。","should_trigger":true},
-  {"query":"このone-shot merge authorizationがcurrent headに一致するかpr-merge-gateで確認して。","should_trigger":true},
-  {"query":"finalized manifestのdigestとauthorizationを使ってSaihai merge結果を検証して。","should_trigger":true},
-  {"query":"Saihai contract ref付きのmerge gate envelopeを処理して。","should_trigger":true},
-  {"query":"PR merge authorization replayか確認してからSaihai executorへhandoffして。","should_trigger":true},
-  {"query":"Saihai merge authorizationの期限とhead bindingをpr-merge-gateで検証して。","should_trigger":true},
-  {"query":"merge result uncertainなので同じSaihai authorizationのconsumptionをreconcileして。","should_trigger":true},
-  {"query":"versioned Saihai schemaのfinalized manifestでPR merge gateを実行して。","should_trigger":true},
-  {"query":"one-shot authとmanifest digestを持つtyped merge handoffを続けて。","should_trigger":true},
-  {"query":"このdirty repoをcommitしてからupstreamをmergeして。","should_trigger":false},
-  {"query":"https://github.com/acme/app/pull/12 をマージして。","should_trigger":false},
-  {"query":"PRを作成してCodeRabbit reviewまで確認して。","should_trigger":false},
-  {"query":"PRの未解決CodeRabbitコメントの修正方針を整理して。","should_trigger":false},
-  {"query":"GitHub Actionsの失敗原因を調べて直して。","should_trigger":false},
-  {"query":"PRがCLEANだからmanifestなしでmergeして。","should_trigger":false},
-  {"query":"main branchをpullしてローカル変更とmergeして。","should_trigger":false},
-  {"query":"このPRのレビュー内容だけ要約して。","should_trigger":false},
-  {"query":"残Issueを全部実装してready PRを作って。","should_trigger":false},
-  {"query":"release tagを作ってproductionへdeployして。","should_trigger":false},
-  {"query":"GitHubのauto-mergeを有効にして。","should_trigger":false},
-  {"query":"Saihaiのrole model設定を永続変更して。","should_trigger":false}
+  {
+    "query": "https://github.com/acme/app/pull/12 をマージして。",
+    "should_trigger": true
+  },
+  {
+    "query": "PR #16 のマージ条件を確認して。",
+    "should_trigger": true
+  },
+  {
+    "query": "main から release に出した PR を統合して。",
+    "should_trigger": true
+  },
+  {
+    "query": "昨日のリリース PR のマージ結果が不明。調べて。",
+    "should_trigger": true
+  },
+  {
+    "query": "PR のチェックが再実行された。まだマージできる？",
+    "should_trigger": true
+  },
+  {
+    "query": "この PR をマージして release の SHA を確認して。",
+    "should_trigger": true
+  },
+  {
+    "query": "対象ブランチが変わった PR を安全にマージできるか確認して。",
+    "should_trigger": true
+  },
+  {
+    "query": "CI と未解決スレッドを確認してから PR を取り込んで。",
+    "should_trigger": true
+  },
+  {
+    "query": "同名のチェックが2つある PR のマージ可否を判定して。",
+    "should_trigger": true
+  },
+  {
+    "query": "マージ時の timeout 後に PR の反映状況を確認して。",
+    "should_trigger": true
+  },
+  {
+    "query": "別プロジェクトで squash 許可済みの PR をマージして。",
+    "should_trigger": true
+  },
+  {
+    "query": "release PR が fork 由来でも取り込めるのか調べて。",
+    "should_trigger": true
+  },
+  {
+    "query": "この変更をコミットして。",
+    "should_trigger": false
+  },
+  {
+    "query": "新規 PR を作成して。",
+    "should_trigger": false
+  },
+  {
+    "query": "main をローカルの実験ブランチにマージして。",
+    "should_trigger": false
+  },
+  {
+    "query": "現在の PR をコードレビューして。",
+    "should_trigger": false
+  },
+  {
+    "query": "最新の main を pull して。",
+    "should_trigger": false
+  },
+  {
+    "query": "レビューの返信案だけを作って。",
+    "should_trigger": false
+  },
+  {
+    "query": "リリースノートを英訳して。",
+    "should_trigger": false
+  },
+  {
+    "query": "未解決のレビュー指摘を修正して。",
+    "should_trigger": false
+  },
+  {
+    "query": "通常タスクを main に直接 push して。",
+    "should_trigger": false
+  },
+  {
+    "query": "ブランチの保護ルールを設計して。",
+    "should_trigger": false
+  },
+  {
+    "query": "アプリのリリース時期を相談したい。",
+    "should_trigger": false
+  },
+  {
+    "query": "マージソートを説明して。",
+    "should_trigger": false
+  }
 ]

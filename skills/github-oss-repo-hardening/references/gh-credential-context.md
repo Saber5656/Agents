@@ -104,21 +104,8 @@ The helper extracts only an HTTP status from a failed gh call; absent a status i
 reports unknown. Timeout/launch failure is a transport failure. The diagnostic
 must not infer historical root causes from a later successful observation.
 
-## Trusted publication/runtime integration
-
-Saihai #131 / #133 adapters should import the pure API from this skill's verified
-artifact, supply actual executor observations, keep snapshots in private task
-evidence, and bind them to their existing reviewed grant's task/repo/payload and
-lease. Reobserve before execution, reject drift, independently validate permission,
-feature eligibility and runtime authority, and keep each outcome separate.
-No new generic approval is needed when that existing grant remains valid.
-
-This change supplies the source API, hardening consumer and offline adapter
-contract tests. Saihai adapter wiring and real-surface acceptance belong to the
-subsequent integration work; they are not claimed as implemented here.
-
 ## Validation
 
-Run `python -m pytest -q github-oss-repo-hardening/tests` for offline synthetic
+Run `python -m pytest -q skills/github-oss-repo-hardening/tests` for offline synthetic
 fixtures and `python -m pytest -q` for the repository Python suite. No credential,
 network, account switch or live settings mutation is needed for these fixtures.

@@ -9,7 +9,6 @@ README_TEXT = (ROOT / "pr-review-fix-policy" / "README.md").read_text(encoding="
 EVALS = json.loads(
     (ROOT / "pr-review-fix-policy" / "evals" / "evals.json").read_text(encoding="utf-8")
 )
-NORMALIZED_SKILL = " ".join(SKILL_TEXT.split())
 
 
 class PrReviewFixPolicyResolutionTests(unittest.TestCase):
@@ -23,18 +22,6 @@ class PrReviewFixPolicyResolutionTests(unittest.TestCase):
             "retain its identity, location, original rationale and reviewed revision",
             "failing regression when applicable, implementation, affected checks",
             "pre-commit review, commit/push and original-finding recheck",
-        ]:
-            self.assertIn(phrase, SKILL_TEXT)
-
-    def test_handoff_binds_active_lineage_and_conditional_mutation(self) -> None:
-        for phrase in [
-            "publication_lineage_id",
-            "active Publication Manifest SHA-256 and generation",
-            "base/head OIDs",
-            "signed work-order and authority identity",
-            ".publication_mutations.review_threads",
-            "reply_review_thread",
-            "publication_conditional_mutation_unavailable",
         ]:
             self.assertIn(phrase, SKILL_TEXT)
 
@@ -62,20 +49,10 @@ class PrReviewFixPolicyResolutionTests(unittest.TestCase):
         ]:
             self.assertIn(phrase, combined)
 
-    def test_push_induced_outdated_thread_is_a_runtime_v1_blocker(self) -> None:
+    def test_thread_becoming_outdated_stops_resolution(self) -> None:
         self.assertIn("actual pushed fix or accepted explanation is evidenced", SKILL_TEXT)
         self.assertIn("changed scope requiring user choice", SKILL_TEXT)
         self.assertIn("old_head_review_invalid", README_TEXT)
-
-    def test_option_a_records_reply_and_resolution_authority(self) -> None:
-        self.assertIn(
-            "including per-thread replies, resolution after each successful reply",
-            SKILL_TEXT,
-        )
-        self.assertIn(
-            "the signed authority in this handoff explicitly authorizes per-thread replies and resolution",
-            SKILL_TEXT,
-        )
 
     def test_top_level_comments_are_not_resolved(self) -> None:
         combined = f"{SKILL_TEXT}\n{README_TEXT}"
@@ -106,6 +83,30 @@ class PrReviewFixPolicyResolutionTests(unittest.TestCase):
             case = next(item for item in EVALS["evals"] if item["id"] == eval_id)
             self.assertIn(marker, case["expectations"])
 
+
+class ReviewFixSafetyTest(unittest.TestCase):
+    def test_current_head_and_provenance_are_required(self) -> None:
+        text = SKILL_TEXT + "\n" + README_TEXT
+        for phrase in [
+            "current head",
+            "old_head_review_invalid",
+            "request/session/head/integrity provenance",
+            "effective model",
+            "requested and effective model",
+            "integrity provenance",
+        ]:
+            self.assertIn(phrase, text)
+
+    def test_timeout_and_absence_are_not_collapsed(self) -> None:
+        text = SKILL_TEXT + "\n" + README_TEXT
+        for phrase in [
+            "review 0件",
+            "thread不存在",
+            "未解決0件",
+            "timeout",
+            "timeoutをpassにしない",
+        ]:
+            self.assertIn(phrase, text)
 
 if __name__ == "__main__":
     unittest.main()

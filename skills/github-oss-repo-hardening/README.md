@@ -16,7 +16,7 @@ Public-first GitHub OSS repository hardening workflow.
 
 Ask for public OSS repository hardening or invoke the skill directly, then provide `OWNER/REPO` when needed.
 
-Ruleset dry-run:
+Only for projects that require PRs to main, preview the default branch ruleset. For release-only PRs use the two-branch procedure in [SKILL.md](SKILL.md).
 
 ```bash
 python3 scripts/apply-default-branch-ruleset.py --repo OWNER/REPO \

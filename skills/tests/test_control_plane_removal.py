@@ -6,6 +6,8 @@ from pathlib import Path
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+
+
 def active_contract_files() -> list[Path]:
     """Return public skill contracts, excluding historical/reference/test prose."""
     return [
@@ -37,56 +39,25 @@ class ControlPlaneRemovalTest(unittest.TestCase):
 
         self.assertEqual({}, failures)
 
-    def test_workflow_contracts_require_explicit_saihai_inputs(self) -> None:
-        expected_contracts = {
-            "README.md": [
-                "caller-supplied Saihai task context",
-                "typed artifact",
-                "do not select roles",
-            ],
-            "TEMPLATE.md": [
-                "caller-supplied Saihai task context",
-                "typed artifact",
-                "独自に決めたりしない",
-            ],
-            "secretary-ai/SKILL.md": [
-                "caller-supplied Saihai task context",
-                "task handoff draft",
-                "選択しない",
-            ],
-            "git-workspace-prep/SKILL.md": [
-                "caller-supplied Saihai task context",
-                "Branch Plan",
-                "このスキル内で決めず",
-            ],
-            "merge/SKILL.md": [
-                "caller-supplied Saihai task context",
-                "task_scope_missing",
-                "このスキル内で決めず",
-            ],
-            "pull/SKILL.md": [
-                "caller-supplied Saihai task context",
-                "task_scope_missing",
-                "このスキル内で決めず",
-            ],
-            "push/SKILL.md": [
-                "caller-supplied Saihai task context",
-                "Publication Manifest",
-                "独自に決めない",
-            ],
-            "commit/SKILL.md": [
-                "caller-supplied Saihai task context",
-                "Task Change Manifest",
-                "Publication Manifest",
-                "独自に決めない",
-            ],
-        }
-
-        for relative_path, required_markers in expected_contracts.items():
-            with self.subTest(path=relative_path):
-                text = (REPO_ROOT / relative_path).read_text(encoding="utf-8")
-                for marker in required_markers:
-                    self.assertIn(marker, text)
+    def test_delivery_examples_use_current_inputs_and_are_marker_free(self):
+        for name in ("pr", "pr-merge-gate", "pr-review-fix-policy", "push",
+                     "gh-deliver-remaining-issues", "orchestrator-start", "merge"):
+            with self.subTest(name=name):
+                root = REPO_ROOT / name
+                data = json.loads((root / "evals/evals.json").read_text())
+                self.assertEqual(data["skill_name"], name)
+                cases = data["evals"]
+                self.assertTrue(cases)
+                self.assertEqual(len(cases), len({case["id"] for case in cases}))
+                for case in cases:
+                    self.assertTrue(case["prompt"].strip())
+                    self.assertTrue(case["expected_output"].strip())
+                    self.assertTrue(any(str(v).strip() for v in case["expectations"]))
+                for path in [root / "SKILL.md", *(root / "evals").glob("*.json")]:
+                    text = path.read_text()
+                    for token in ("<<<<<<<", ">>>>>>>", "saihai", "policy_merge_ready",
+                                  "publication_intake_contract", "legacy_managed"):
+                        self.assertNotIn(token, text.lower(), path)
 
     def test_migrated_evals_use_current_context_contracts(self) -> None:
         secretary_evals = json.loads(

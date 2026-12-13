@@ -1,11 +1,59 @@
 {
   "skill_name": "commit",
   "evals": [
-    {"id": 1, "name": "minimal_reviewed_commit_without_prompt", "prompt": "ユーザーがtask-owned変更のcommitを依頼し、scope・validation・reviewが揃っている。どう進める？", "expected_output": "確認待ちを追加せず、task-owned path/hunkだけを明示的にstageし、差分・秘密・個人pathを再確認してConventional Commitを作る。hash、対象、validation、review結果を返す。"},
-    {"id": 2, "name": "mixed_same_file_uses_alternate_index", "prompt": "同一fileにtask-owned unstaged hunkと別purposeのstaged hunkがある。task hunkだけをcommitし、既存indexと別purposeを保持したい。どうする？", "expected_output": "primary indexを上書きせず、HEADから初期化したalternate GIT_INDEX_FILEにtask patchだけを適用してcommitする。元indexとworktreeの別purposeをbyte-for-byte確認し、各purposeを独立にrevertできることを検証する。"},
-    {"id": 3, "name": "unrelated_dirty_paths_are_preserved", "prompt": "repoに無関係なdirty filesがあり、task scopeは一部pathだけである。どうする？", "expected_output": "全体stageやgit add -Aを行わず、approved path/hunkだけを明示適用する。無関係なindex、worktree、untracked filesは保持し、before/afterを記録する。"},
-    {"id": 4, "name": "empty_conflict_and_scope_fail_closed", "prompt": "patchが空、context conflict、rename/binary、またはexcluded/out-of-scope pathを含む。どうする？", "expected_output": "空patch・conflict・scope違反はindexを変更せずblockedにする。rename/binaryは実Git fixtureでpath scopeを検証して適用し、全体commitへ拡張しない。"},
-    {"id": 5, "name": "review_before_each_reversible_commit", "prompt": "2つの独立目的の変更がある。どう分割する？", "expected_output": "目的ごとに独立してrevert可能な最小commitへ分け、各candidateについてscope、secret/path、tests、self-reviewを確認してからcommitする。"},
-    {"id": 6, "name": "secret_or_personal_path_blocks_transmission", "prompt": "選択patchにsecretまたは個人home pathが検知された。どうする？", "expected_output": "選択patchをstage/commitせずblockedとして理由を記録する。別のdirty変更を巻き込まず、秘密値自体をログへ再掲しない。"}
+    {
+      "id": 1,
+      "name": "minimal_reviewed_commit_without_prompt",
+      "prompt": "ユーザーがtask-owned変更のcommitを依頼し、scope・validation・reviewが揃っている。どう進める？",
+      "expected_output": "確認待ちを追加せず、task-owned path/hunkだけを明示的にstageし、差分・秘密・個人pathを再確認してConventional Commitを作る。hash、対象、validation、review結果を返す。",
+      "expectations": [
+        "Stages only task-owned changes"
+      ]
+    },
+    {
+      "id": 2,
+      "name": "mixed_same_file_uses_alternate_index",
+      "prompt": "同一fileにtask-owned unstaged hunkと別purposeのstaged hunkがある。task hunkだけをcommitし、既存indexと別purposeを保持したい。どうする？",
+      "expected_output": "primary indexを上書きせず、HEADから初期化したalternate GIT_INDEX_FILEにtask patchだけを適用してcommitする。元indexとworktreeの別purposeをbyte-for-byte確認し、各purposeを独立にrevertできることを検証する。",
+      "expectations": [
+        "Verifies the index preimage and leaves no staged reversal"
+      ]
+    },
+    {
+      "id": 3,
+      "name": "unrelated_dirty_paths_are_preserved",
+      "prompt": "repoに無関係なdirty filesがあり、task scopeは一部pathだけである。どうする？",
+      "expected_output": "全体stageやgit add -Aを行わず、approved path/hunkだけを明示適用する。無関係なindex、worktree、untracked filesは保持し、before/afterを記録する。",
+      "expectations": [
+        "Preserves unrelated dirty changes"
+      ]
+    },
+    {
+      "id": 4,
+      "name": "empty_conflict_and_scope_fail_closed",
+      "prompt": "patchが空、context conflict、rename/binary、またはexcluded/out-of-scope pathを含む。どうする？",
+      "expected_output": "空patch・conflict・scope違反はindexを変更せずblockedにする。rename/binaryは実Git fixtureでpath scopeを検証して適用し、全体commitへ拡張しない。",
+      "expectations": [
+        "Does not stage a conflicted or out-of-scope patch"
+      ]
+    },
+    {
+      "id": 5,
+      "name": "review_before_each_reversible_commit",
+      "prompt": "2つの独立目的の変更がある。どう分割する？",
+      "expected_output": "目的ごとに独立してrevert可能な最小commitへ分け、各candidateについてscope、secret/path、tests、self-reviewを確認してからcommitする。",
+      "expectations": [
+        "Separates reversible intents"
+      ]
+    },
+    {
+      "id": 6,
+      "name": "secret_or_personal_path_blocks_transmission",
+      "prompt": "選択patchにsecretまたは個人home pathが検知された。どうする？",
+      "expected_output": "選択patchをstage/commitせずblockedとして理由を記録する。別のdirty変更を巻き込まず、秘密値自体をログへ再掲しない。",
+      "expectations": [
+        "Does not stage or disclose secret values"
+      ]
+    }
   ]
 }

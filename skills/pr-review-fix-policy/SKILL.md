@@ -4,16 +4,10 @@ description: Inspect current GitHub review findings, decide adoption from eviden
 user-invocable: true
 category: Dev
 status: active
-updated: 2026-09-08
+updated: 2026-12-13
 ---
 
 # pr-review-fix-policy
-
-## Current execution contract
-
-Read `$AGENTS_ROOT/COMMON-AGENTS.md` and `$SKILLS_ROOT/CURRENT-WORKFLOW.md` for the active workflow. The user's current scope and explicit restrictions take precedence. Retired Saihai intake, authority/manifest artifacts, fixed roles and approval gates are not prerequisites. Existing `references/` material that describes those mechanisms is historical reference, not an executable prerequisite. Do not start a retired runtime or install hooks/configuration as an incidental step.
-
-Use existing changes and verified results. Preserve unrelated files, index entries and commits. Record original requirements, corrections, decisions, raw available evidence and limits in Agents Vault; link them from the local task. Separate new unrelated discoveries from repairs needed to finish the assigned work. Capture discoveries locally for the separate issueization batch; repair accepted in-scope defects autonomously.
 
 ## Findings and remediation
 
@@ -23,4 +17,4 @@ For each finding, retain its identity, location, original rationale and reviewed
 
 Do not cap the whole task by review count or elapsed worker time. Recheck the relevant changed evidence; avoid duplicate whole-project testing and new bot triggers with no new reason. Record unrelated improvements locally for the separate batch, not as worker-created GitHub Issues or added implementation.
 
-Reply/resolve through GitHub only when that external communication is authorized; resolve only after the actual pushed fix or accepted explanation is evidenced. An analysis-only request returns actionable findings without editing. Under existing implementation/delivery authorization, continue through merge, main sync and chat organization.
+Reply/resolve through GitHub only when that external communication is authorized; resolve only after the actual pushed fix or accepted explanation is evidenced. An analysis-only request returns actionable findings without editing. Under existing implementation/delivery authorization, use the observed target branch and follow `pr-merge-gate` for authorized merges.

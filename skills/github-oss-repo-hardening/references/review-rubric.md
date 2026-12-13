@@ -14,7 +14,7 @@ Use this rubric when reviewing a repository hardening plan, a generated checklis
 | Visibility alignment | The plan matches public-first OSS, or explicitly handles private mismatch |
 | Owner model | User/org ownership implications are noted |
 | Release posture | Public repo is not confused with release/package publication |
-| Branch posture | Solo/small OSS uses short-lived branches to protected `main`; a permanent `developer` branch is not introduced without a concrete staging/integration reason |
+| Branch posture | Choose direct main with release PRs or project-required task PRs. Preserve existing constraints. |
 
 ## Security Posture
 
@@ -27,7 +27,7 @@ Use this rubric when reviewing a repository hardening plan, a generated checklis
 | Runners | Self-hosted runners are not used for public fork PRs |
 | Third-party actions | SHA pinning or documented exception |
 | CODEOWNERS | `.github/CODEOWNERS`, workflows, dependency files, release files are owned |
-| Ruleset | Direct push, force push, and deletion are blocked without trapping solo maintainer |
+| Ruleset | Protect long-lived refs against deletion and force updates. Require PRs on the selected targets only. |
 
 ## Automation Safety
 
@@ -49,7 +49,7 @@ Use this rubric when reviewing a repository hardening plan, a generated checklis
 | Signing before required signatures | Required signatures only after verified signing works |
 | Release controls | Publish tokens are absent until release design exists |
 | CD controls | Deployment/release is gated by explicit tag, GitHub Release, or environment approval rather than raw `main` merge |
-| Verification | Direct push rejection and PR path are tested |
+| Verification | Exercise the authorized integration and promotion paths, check CI triggers and read back both refs. |
 
 ## Common Failure Modes
 
