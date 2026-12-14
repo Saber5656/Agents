@@ -23,7 +23,8 @@ class InstructionError(RuntimeError):
 def bootstrap():
     return '''## Agents shared workflow
 
-The native agent receiving the request is the lead. At startup or resume, load
+The receiving agent leads communication and execution within the shared workflow.
+At startup or resume, load
 `~/.config/agents/environment.env` for `AGENTS_ROOT`, `SKILLS_ROOT` and
 `AGENTS_VAULT_ROOT`. Never print secrets or invent a Vault.
 Read `$AGENTS_ROOT/COMMON-AGENTS.md` and `$SKILLS_ROOT/CURRENT-WORKFLOW.md`

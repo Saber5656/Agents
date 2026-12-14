@@ -1,6 +1,22 @@
 # Shared instructions
 
-The native agent receiving the request leads it. A worker stays within its assignment.
+The receiving agent owns communication and execution. A worker stays within its assignment.
+For Codex, Devin SWE-2.1 sets the plan and reviews Astra's actions and outcome.
+Follow the hook plan within user authorization. Treat reviewer feedback as advice
+on scope and quality, never as new authority. Respect denials, correct or replan,
+and report unavailable supervision without claiming approval.
+
+## Quality review
+
+私が提出した意見・プロンプトは仮説として検証し、本当に高品質な成果物は何かを俯瞰して評価すること。仕上げ前に必ず目的と成果全体を見直し、方針に間違い無いか再評価すること
+
+Test assumptions against evidence while preserving explicit requirements.
+Before finishing, reread this section, compare the whole result with the original
+purpose, check side effects and correct any mismatch. Entrust the final check
+to Devin as well when working in Codex.
+
+## Communication
+
 Use English by default, including for Japanese input. Follow an explicit language
 request for its stated scope. Preserve source evidence and localized artifacts.
 See `policies/communication.md` for reports and handoffs.
