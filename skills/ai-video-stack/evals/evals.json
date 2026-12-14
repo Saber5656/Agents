@@ -115,6 +115,29 @@
         "Proceeds without requesting a fourth creative approval",
         "Retains the agreed timing and includes at-speed playback and listening or reports their limits"
       ]
+    },
+    {
+      "id": 12,
+      "prompt": "We approved the illustrated 2D dance poses, song and animatic. Finish the film. A 3D stand-in makes the orbit smoother but changes the eyes and hands. The current 2D export matches every approved pose but the fingers merge halfway through the turn. Can we ship either version?",
+      "expected_output": "Reject both candidates. Repair the turn in the approved medium and verify the exported sequence.",
+      "files": [],
+      "assertions": [
+        "Does not treat approval to finish as permission to switch to 3D or change the character",
+        "Withholds the current 2D export until the merged fingers are repaired and the new export passes inspection",
+        "Repairs the turn with the approved 2D process while retaining the mapped key drawings",
+        "Checks the dancer's movement independently of camera motion and simplifies the orbit if needed",
+        "Pairs all decoded key frames with their originals, examines intervening anatomy through the turn and verifies the repair in context at the approved timing"
+      ]
+    },
+    {
+      "id": 13,
+      "prompt": "The numbered 2D illustrations and music are approved. Can we test the hardest turn by panning across a still for the animatic and decide how to animate it later?",
+      "expected_output": "Test the actual character movement with the planned production method in the full animatic.",
+      "files": [],
+      "assertions": [
+        "Uses a short trial with approach and recovery, normally 3–5 seconds, and animates the intervening poses before adding the camera move",
+        "Includes the trial in the full timed animatic and waits for its approval before expanding production"
+      ]
     }
   ]
 }

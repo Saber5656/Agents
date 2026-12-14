@@ -32,6 +32,14 @@ In the initial proposal, state the beat length and, when given a recording, desc
 
 Use the technical checks below within the applicable stage. Verify feasibility and permissions early. A successful technical test never grants creative approval.
 
+### When animating approved illustrations
+
+Preserve character identity first, then illustration quality, natural movement, cue sync, camera work and effects, in that order. Simplify a camera move or effect to protect the performance and approved timing.
+
+- **Review 2.** Distinguish layout sketches from artwork approved for the screen. Keep each approved illustration as a key drawing. Map its ID and source to an output frame and cue. Preserve the face, eyes, hair, hands, proportions, clothing, linework and palette. Explain the difference and obtain explicit agreement before changing the look or medium, including replacing 2D drawings with a 3D character. Permission to finish grants no such change.
+- **Review 3.** Use the intended final drawing and compositing process for the hardest passage, typically 3–5 seconds including the approach and recovery. Draw the intervening poses and verify the character performs the action before adding camera moves and effects. Include this passage in the full animatic. A timing preview alone cannot validate a different production method. Repair failures before expanding.
+- **Delivery.** Check motion and cues at speed. Decode every mapped frame from the export and compare it side by side with its source for pose, framing, expression and hand structure. Inspect intermediate stills in every interval. Step frame by frame through turns, contact and the reappearance of hands or faces. Matching keys cannot excuse identity drift or broken anatomy between them. Withhold completion, repair and recheck the affected passage and its neighbors after export. Retain paired images and intermediate samples and disclose gaps.
+
 ## 3. Choose the minimum tools
 
 Use [the production map](references/map.md) for the layers, genre routes and special cases. Select one primary route and a fallback only where a real risk exists. Reuse the user's connected services and working local stack. State one reason for each new dependency.
