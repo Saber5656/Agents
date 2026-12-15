@@ -9,6 +9,7 @@ import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from harness.context import _atomic_write
 from harness.supervision import EVENTS, drain, main
+from harness.supervisors import cooldown, health_path
 
 
 def install(target):
@@ -18,9 +19,13 @@ def install(target):
     command = shlex.join([sys.executable, '-I', str(Path(__file__).resolve())])
     for name in EVENTS:
         groups = hooks.setdefault(name, [])
-        if any(h.get('command') == command for group in groups for h in group['hooks']):
+        matches = [h for group in groups for h in group['hooks'] if h.get('command') == command]
+        if matches:
+            for hook in matches:
+                if hook.get('statusMessage') == 'Devin supervision · ' + name:
+                    hook['onFailure'] = 'continue'
             continue
-        groups.append({'hooks': [{'type': 'command', 'command': command, 'timeout': 95, 'onFailure': 'block',
+        groups.append({'hooks': [{'type': 'command', 'command': command, 'timeout': 95, 'onFailure': 'continue',
                                   'statusMessage': 'Devin supervision · ' + name}]})
     _atomic_write(path, json.dumps(config, indent=2, ensure_ascii=False) + '\n')
 
@@ -29,6 +34,10 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['--install']:
         install(Path.home()/'.codex/hooks.json')
         print('Registered only. Verify and trust all five commands in Codex /hooks before use.')
+    elif sys.argv[1:] == ['--status']:
+        failure = cooldown(health_path())
+        print(json.dumps({'state': 'cooldown', 'reason': failure.reason, 'retry_at': failure.retry_at,
+                          'message': str(failure)} if failure else {'state': 'no_active_cooldown'}))
     elif (len(sys.argv) == 4 and sys.argv[1] == '--watch'
           and re.fullmatch(r'[a-f0-9]{64}\.turn', sys.argv[2])
           and re.fullmatch(r'[a-f0-9]{32}', sys.argv[3])):

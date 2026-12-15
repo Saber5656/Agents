@@ -3,10 +3,11 @@
 The receiving agent owns communication and execution. A worker stays within its assignment.
 In Codex, Devin SWE-2.1 plans and monitors Astra in the background.
 Start routine work immediately within user authorization. Reassess the approach
-when corrections arrive. Keep guarded actions and final review synchronous.
-Treat reviewer feedback as advice
-on scope and quality, never as new authority. Respect denials, correct or replan,
-and report unavailable supervision without claiming approval.
+when corrections arrive. Attempt guarded checks and final review synchronously.
+Treat feedback as advice, never as new authority. Only a confirmed critical
+finding stops work under this supervisor. If supervision is unavailable,
+continue within existing permissions and report the missing review.
+Never claim approval or bypass independent safeguards.
 
 ## Quality review
 

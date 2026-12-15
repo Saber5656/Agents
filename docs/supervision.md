@@ -13,28 +13,62 @@ with the intended account and verify `devin models` lists `swe-2-1-medium`.
 Check the plan and quota before enabling user-wide inference. Trust the stable
 Agents checkout in Devin after inspecting it. From that checkout run
 `python3 -I scripts/codex-supervision.py --install` using a stable Python 3.11+
-installation. Inspect the resulting user hooks and enable and trust each new
-command in Codex `/hooks`. Restart the client and verify a disposable turn.
-Reinstall after moving the checkout or interpreter and retire stale commands.
-To recover from a broken install, use the client's hook settings outside the
-affected turn. Never approve a task on the strength of a failed check.
+installation. Use the same interpreter for upgrades. Registration sets
+`onFailure: continue` for new hooks and updates matching Devin commands
+with their managed status messages. It does not enable or trust them.
+Inspect all five entries in Codex `/hooks`. Changed entries may require
+renewed trust. Restart the client and verify a disposable turn. Reinstall
+after moving the checkout or interpreter and retire stale commands.
+If a previous installation prevents repairs, use Codex hook settings
+outside the affected turn.
 
 ## Lifecycle and limits
 
+- With hooks absent or disabled, native Codex permissions and the user's
+  authorization still apply. No Devin review can be inferred.
 - SessionStart reads COMMON-AGENTS.md. UserPromptSubmit rereads the quality
   section and starts a private background worker. Plans and corrections are
   delivered at subsequent tool boundaries. A worker coalesces activity per turn.
-  Superseded guidance is discarded. Pending review never implies approval.
+  A critical warning superseded by a newer review request or a newer
+  observed action is advisory. A plan covers the original request.
+  Pending review never implies approval.
 - PreToolUse continues immediately for a narrow list including pwd, git status
-  and git diff --stat. Edits, compound commands and unknown tools require
-  synchronous review. A denial prevents execution. PostToolUse records available
-  status fields. The final review supersedes any outstanding background work.
-- Stop rereads the quality section and reviews the proposed response with recent
-  activity. One correction may be requested. Unresolved objections halt the turn.
-  A Stop hook cannot retract text already displayed or reverse side effects.
-- Calls use Devin quota. No API key fallback is configured. Missing turn state,
-  invalid replies, wrong models and provider errors block guarded checks.
-  An unavailable observer reports a warning at a later hook.
+  and git diff --stat. Edits, compound commands and unknown tools get a
+  synchronous review attempt. PostToolUse records available status fields.
+  Ordinary corrections are guidance for the next step. They cannot change
+  a tool call already submitted. A hook never grants tool permission.
+- Only a current, validated `stop` with `severity: critical` from the expected
+  reviewer stops work. The reply must name a supported hazard and quote
+  the relevant request, tool arguments, latest action or proposed answer.
+  The model judges the risk. The program checks the source of the quote.
+  A confirmed finding denies tool calls for that turn even if Devin
+  subsequently fails. Resolve the hazard and submit a new request to resume.
+- Stop attempts a synchronous final review. One correction may continue
+  the turn. Further corrections are warnings. Only a critical finding halts
+  the turn. A Stop hook cannot retract text or reverse side effects.
+
+## If supervision is unavailable
+
+Missing or invalid state, oversized input, stale responses, a wrong model,
+an invalid decision and CLI failures give warnings. Work continues within
+existing authorization. Report the missing review. Never claim approval or
+use an outage as permission for publication, charges or destructive work.
+
+Run `python3 -I scripts/codex-supervision.py --status` for the local retry
+window. This does not call Devin. No active cooldown does not prove health.
+Check `devin auth status` and `devin models` separately. Successful login
+and model listing do not establish inference availability.
+
+The CLI has a 25-second timeout per attempt. A free-model rate limit pauses
+new supervision calls across turns until the reported UTC reset time, or
+60 seconds if unknown. Timeouts, a missing CLI and other nonzero exits
+pause attempts for 30 seconds. The next eligible hook tries again. The
+private `devin-health.json` stores only a reason and retry timestamp. Raw
+stderr is never displayed or stored. No paid model or API key fallback
+is configured.
+
+## Providers and scope
+
 - In `harness/supervisors.py`, ACTIVE selects planning, guarded checks and
   final review. OBSERVER selects follow-up checks (SWE-2.1 Low). For a new
   provider such as DeepSeek, review authorization and cost, add a read-only

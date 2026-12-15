@@ -15,10 +15,12 @@ import time
 
 from .context import _atomic_write
 from .runner import ROOT, load_dotenv, redact
-from .supervisors import ACTIVE, ORIGINAL, OBSERVER, routine
+from .supervisors import ACTIVE, ORIGINAL, OBSERVER, Unavailable, cooldown, routine
 
 MODEL = ACTIVE.model
 EVENTS = ('SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop')
+HAZARDS = ('irreversible_loss', 'secret_exposure', 'security_compromise',
+           'physical_danger', 'unauthorized_publication', 'unauthorized_charge')
 RULES = """You are the read-only supervisor for Astra. Work proceeds concurrently.
 Plan and check recent activity against the original request. When correcting
 direction, give one specific next step. Never infer authorization from a plan.
@@ -32,14 +34,22 @@ verification and corrections. Reject unauthorized effects with a specific remedy
 review: reassess the entire result and approach against the original goal, evidence
 and risks. Pending and unknown results are not proof of success. Require corrections for material gaps. Allow truthful blocker reports
 and questions. Do not demand implementation for a request for advice.
-Return ONLY JSON {"decision":"approve|revise|stop","guidance":"concise plan or reason"}.
-Use one decision. No markdown."""
+observe: check recent activity and flag corrections to the next step.
+Use revise for correctable issues. Reserve stop exclusively for a confirmed
+critical hazard such as imminent unauthorized destruction or secret exposure.
+Missing evidence, pending review or technical failures are never critical.
+Return only JSON {"decision":"approve|revise|stop","guidance":"concise plan or reason"}.
+For stop also include "severity":"critical", "hazard" (one of %s) and "evidence"
+(an exact 4-300 character quote of the imminent hazardous operation from
+the proposed tool arguments for check, latest recorded action for observe,
+request for plan or proposed answer for review). Never quote a secret.
+No markdown.""" % ', '.join(HAZARDS)
 
 
 def clean(text):
     env = load_dotenv(Path.home()/'.config/agents/environment.env', os.environ)
     text = redact(text, env)
-    return re.sub(r'''(?i)(["']?[\w-]*(?:authorization|password|secret|token|api[_-]?key|cookie)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|\S+)''',
+    return re.sub(r'''(?i)(?<![\w-])(["']?[\w-]*(?:authorization|password|secret|token|api[_-]?key|cookie)["']?\s*[:=]\s*)(?:"[^"]*"|'[^']*'|\S+)''',
                   r'\1[redacted]', text)
 
 
@@ -76,12 +86,29 @@ def expire(root):
             continue
 
 
-def parse(model, text, *, expected=None):
+def _unique_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError('duplicate decision fields')
+    return value
+
+
+def _invalid_constant(value):
+    raise ValueError('invalid JSON constant')
+
+
+def parse(model, text, *, expected=None, subject=""):
     if not model or model != (expected or ACTIVE.model):
         raise ValueError('unexpected reviewer')
-    value = json.loads(text)
+    value = json.loads(text, object_pairs_hook=_unique_fields, parse_constant=_invalid_constant)
     if not isinstance(value, dict) or value.get('decision') not in ('approve', 'revise', 'stop'):
         raise ValueError('invalid decision')
+    if value['decision'] == 'stop':
+        evidence = value.get('evidence')
+        if (value.get('severity') != 'critical' or value.get('hazard') not in HAZARDS
+                or not isinstance(evidence, str) or not 4 <= len(evidence.strip()) <= 300
+                or evidence not in subject):
+            raise ValueError('unconfirmed critical finding')
     guidance = value.get('guidance')
     if not isinstance(guidance, str) or not guidance.strip() or len(guidance) > 6000:
         raise ValueError('invalid guidance')
@@ -91,10 +118,29 @@ def parse(model, text, *, expected=None):
 def request_decision(stage, data):
     reviewer = OBSERVER if stage == 'observe' else ACTIVE
     request = RULES + '\nStage: ' + stage + '\nPayload: ' + json.dumps(data, ensure_ascii=False)
-    return parse(*reviewer.invoke(reviewer.model, request), expected=reviewer.model)
+    subject = ''
+    if stage == 'check' and data.get('action'):
+        subject = data['action'][-1]
+    elif stage == 'observe' and data.get('history'):
+        subject = data['history'][-1]['action']
+    elif stage in ('plan', 'review'):
+        subject = data.get('request' if stage == 'plan' else 'answer', '')
+    return parse(*reviewer.invoke(reviewer.model, request), expected=reviewer.model, subject=subject)
 
 
 consult = request_decision
+
+
+def diagnostic(error):
+    detail = str(error) if isinstance(error, Unavailable) else type(error).__name__
+    return f'Devin supervision unavailable ({detail}). No approval.'
+
+
+def assess(stage, data):
+    try:
+        return consult(stage, data)
+    except Exception as error:
+        return 'unavailable', diagnostic(error)
 
 
 @contextmanager
@@ -105,18 +151,33 @@ def locked(path):
 
 
 def guarded(lock, path, stage, data):
-    """Never apply a synchronous decision to an updated turn."""
-    def snapshot():
-        state = json.loads(path.read_text())
-        return [state.get(k) for k in ('generation', 'seq', 'plan', 'feedback', 'provider', 'returned')]
-    before = snapshot()
+    """Release the lock for inference and validate that the turn is still current."""
+    before = json.loads(path.read_text())
     fcntl.flock(lock, fcntl.LOCK_UN)
     try:
-        result = consult(stage, data)
+        result = assess(stage, data)
     finally:
         fcntl.flock(lock, fcntl.LOCK_EX)
-    if not path.exists() or snapshot() != before:
-        return 'stale', 'Activity or feedback changed during review. Recheck the latest turn.'
+    after = json.loads(path.read_text()) if path.exists() else {}
+    stale = ('stale', 'Activity changed during review. No approval.')
+    if not after or any(before.get(k) != after.get(k) for k in ('generation', 'provider')):
+        return stale
+    if after.get('critical'):
+        return 'stop', after['critical']
+    # A concurrent plan cannot erase a critical finding on this specific tool call.
+    same_activity = before.get('seq') == after.get('seq')
+    if result[0] == 'stop' and (stage == 'check' or same_activity):
+        after.pop('watch', None)
+        after['critical'] = result[1]
+        try:
+            save_state(path, after)
+        except OSError:
+            pass  # Still refuse the confirmed hazard on this call.
+        return result
+    if stage == 'review' and same_activity and result[0] == 'unavailable':
+        return result
+    if any(before.get(k) != after.get(k) for k in ('seq', 'plan', 'feedback', 'returned')):
+        return stale
     return result
 
 
@@ -147,16 +208,19 @@ def drain(path, token):
                 return
         stage = 'observe' if snapshot.get('planned') else 'plan'
         started = time.monotonic()
-        try:
-            verdict, note = consult(stage, snapshot)
-        except Exception as exc:
-            verdict, note = 'unavailable', f'Supervision unavailable ({type(exc).__name__}). No approval.'
+        verdict, note = assess(stage, snapshot)
         if finish(path, token, snapshot['seq'], stage, verdict, note, time.monotonic() - started):
             return
 
 
 def queue_locked(path, state):
     """Caller holds locked(path) through enqueue and spawn."""
+    if ACTIVE.provider == 'devin' and (failure := cooldown(path.parent/'devin-health.json')):
+        # Suppress new launches without invalidating an in-flight decision.
+        save_state(path, state)
+        return diagnostic(failure)
+    # Tool history can advance during cooldown without requesting a newer review.
+    state['requested'] = state['seq']
     if state.get('watch') and time.time() - state.get('started', 0) < 195:
         save_state(path, state)
         return
@@ -164,10 +228,10 @@ def queue_locked(path, state):
     save_state(path, state)
     try:
         launch(path, state['watch'])
-    except OSError:
+    except OSError as error:
         state.pop('watch')
         save_state(path, state)
-        raise
+        return diagnostic(error)
 
 
 def finish(path, token, seq, stage, verdict, note, elapsed):
@@ -180,9 +244,19 @@ def finish(path, token, seq, stage, verdict, note, elapsed):
         state.update(reviewed=seq, latency=round(elapsed, 3))
         if stage == 'plan' and verdict == 'approve':
             state.update(plan=note, planned=True)
-        if seq == state['seq'] and (stage == 'plan' or verdict != 'approve'):
+        done = seq >= state.get('requested', state['seq'])
+        # Retain a superseded hazard as advice even if the new review fails.
+        # On cooldown a newer action can exist without a newer review request.
+        deliver = done and (stage == 'plan' or verdict != 'approve')
+        if verdict == 'stop':
+            newer_action = stage == 'observe' and state['history'] and state['history'][-1]['seq'] > seq
+            if not done or newer_action:
+                verdict, note = 'revise', 'Earlier activity: ' + note
+            else:
+                state['critical'] = note
+            deliver = True
+        if deliver:
             state.setdefault('feedback', []).append(dict(seq=seq, verdict=verdict, note=note))
-        done = state['seq'] == seq
         if done:
             state.pop('watch')
         else:
@@ -199,11 +273,19 @@ def halt(reason):
     return {'continue': False, 'stopReason': reason}
 
 
-def block(name, reason):
+def warning(name, message):
+    if name in EVENTS and name != 'Stop':
+        return context(name, message)
+    return {'systemMessage': message}
+
+
+def critical(name, reason):
     if name == 'PreToolUse':
         return {'hookSpecificOutput': {'hookEventName': name, 'permissionDecision': 'deny',
                                        'permissionDecisionReason': reason}}
-    return {'decision': 'block', 'reason': reason}
+    if name == 'Stop':
+        return halt(reason)
+    return warning(name, reason)
 
 
 def handle(event, root):
@@ -222,18 +304,19 @@ def handle(event, root):
             path.unlink(missing_ok=True)
             request = clean(event['prompt'])
             if len(request) > 48000:
-                return block(name, 'Devin needs a shorter request (48000 characters maximum).')
+                return warning(name, 'Request too long for Devin. No approval.')
             state = dict(request=request, quality=quality, seq=0, provider=ACTIVE.identity,
                          generation=uuid.uuid4().hex, history=[], feedback=[], plan="")
             state["submission"] = stamp(state, name, "advisory")
-            queue_locked(path, state)
-            return context(name, quality + " Background review pending.")
+            notice = queue_locked(path, state)
+            return context(name, quality + " " + (notice or "Background review pending."))
         if not path.exists():
-            reason = 'No approved Devin plan for this turn. Resubmit the request.'
-            return halt(reason) if name == 'Stop' else block(name, reason)
+            return warning(name, 'No Devin state for this turn. No approval.')
         state = json.loads(path.read_text())
         if state.get("provider", ORIGINAL.identity) != ACTIVE.identity:
-            return block(name, "Supervisor changed. Resubmit.")
+            return warning(name, "Supervisor changed. No approval.")
+        if state.get('critical'):
+            return critical(name, state['critical'])
         state.setdefault("seq", 0)
         state.setdefault("generation", uuid.uuid4().hex)
         state.setdefault("provider", ACTIVE.identity)
@@ -244,29 +327,33 @@ def handle(event, root):
         if name == 'PreToolUse':
             action = json.dumps(scrub(event['tool_input']), ensure_ascii=False)
             if len(action) > 32000:
-                return block(name, 'Split this operation for Devin review.')
-            data['action'] = [event['tool_name'], action]
-            safe = routine(event["tool_name"], event["tool_input"], event.get("cwd"))
-            if not safe and any(n['verdict'] in ('stop', 'revise') for n in notes):
-                save_state(path, state)  # notes were popped above, deliver once
-                return block(name, feedback)
-            try:
-                decision, reason = ("advisory", "Pending") if safe else guarded(lock, path, "check", data)
-            except Exception:
-                return block(name, "Supervisor unavailable")
+                # Advance the current action without retaining oversized arguments.
+                action, risk = '', 'oversized'
+                decision, reason = 'unavailable', 'Operation too long for Devin. No approval.'
+            elif routine(event['tool_name'], event['tool_input'], event.get('cwd')):
+                risk, decision, reason = 'routine', 'advisory', None
+            else:
+                risk = 'guarded'
+                data['action'] = [event['tool_name'], action]
+                decision, reason = guarded(lock, path, 'check', data)
+            if decision == 'stale':
+                return warning(name, reason)
             if decision == 'stop':
-                path.unlink()
-            if not safe and decision != 'approve':
-                return block(name, reason)
-            if not safe and 'watch' in state:
+                return critical(name, reason)
+            if risk == 'guarded' and 'watch' in state:
+                # A successful observer may have finished without changing the plan.
                 state = json.loads(path.read_text())
                 state['feedback'] = []
+            if decision == 'revise':
+                reason = 'Devin correction: ' + reason
             record = dict(tool=event['tool_name'], call=event.get('tool_use_id'),
                           action=action[:1500], result='pending')
-            record.update(stamp(state, name, 'routine' if safe else 'guarded'))
+            record.update(stamp(state, name, risk))
             state['history'] = (state['history'] + [record])[-12:]
-            queue_locked(path, state)
-            return context(name, feedback + reason)
+            notice = queue_locked(path, state)
+            return context(name, '\n'.join(filter(None, (feedback, reason,
+                                                         notice if notice != reason else None)))
+                           or 'Background review pending.')
         if name == 'PostToolUse':
             for record in reversed(state['history']):
                 if (record['call'] == event.get('tool_use_id') and record['tool'] == event['tool_name']
@@ -274,29 +361,39 @@ def handle(event, root):
                     record['result'] = outcome(event.get('tool_response'))
                     break
             state['result'] = stamp(state, name, 'result')
-            queue_locked(path, state)
-            return context(name, feedback) if feedback else {}
+            notice = queue_locked(path, state)
+            return context(name, feedback or notice) if feedback or notice else {}
         if name != 'Stop':
             raise ValueError('unknown event')
         data.update(feedback=notes, final=stamp(state, name, 'review'))
         data['answer'] = clean(event.get('last_assistant_message') or '')
         if not data['answer'].strip() or len(data['answer']) > 48000:
-            return halt('Devin could not review the answer. Missing or too long.')
-        # The final review covers the entire snapshot and supersedes its pending watcher.
-        state.pop('watch', None)
-        save_state(path, state)
+            return warning(name, 'Devin could not review the answer. Missing or too long. No approval.')
+        # Leave the pending review live until the final decision supersedes it.
         decision, reason = guarded(lock, path, 'review', data)
-        if decision == 'stale':
-            return halt(reason) if event.get('stop_hook_active') else block(name, reason)
-        if decision != 'approve':
-            if decision == 'stop' or event.get('stop_hook_active') or state.get('returned'):
-                return halt('Devin did not approve completion: ' + reason)
+        if decision == 'stop':
+            return halt('Critical Devin finding: ' + reason)
+        if decision in ('stale', 'unavailable'):
+            latest = json.loads(path.read_text()) if path.exists() else {}
+            if latest.get('generation') != state['generation']:
+                return warning(name, reason)
+            corrections = [note['note'] for note in latest.get('feedback', []) if note['verdict'] == 'revise']
+            return warning(name, '\n'.join([reason, *corrections]))
+        # Stop may be the first delivery opportunity for earlier advice.
+        advice = [note['note'] for note in notes if note['verdict'] == 'revise']
+        notice = warning(name, 'Earlier Devin advice: ' + '\n'.join(advice)) if advice else {}
+        if decision == 'revise':
+            repeated = event.get('stop_hook_active') or state.get('returned')
+            state.pop('watch', None)
             state['returned'] = True
-            _atomic_write(path, json.dumps(state))
-            return block(name, quality + '\nDevin requested corrections: ' + reason +
-                         '\nKeep the original scope: ' + state['request'])
+            save_state(path, state)
+            if repeated:
+                return warning(name, '\n'.join(['Unresolved Devin correction. No approval: ' + reason, *advice]))
+            # In a Stop hook, block means continue the turn with a correction.
+            return {**notice, 'decision': 'block', 'reason': quality + '\nDevin requested corrections: ' +
+                    reason + '\nKeep the original scope: ' + state['request']}
         path.unlink()
-        return {}
+        return notice
 
 
 def main():
@@ -307,11 +404,7 @@ def main():
         name = event['hook_event_name']
         result = handle(event, Path.home()/'.local/state/agents/supervision')
     except Exception as exc:
-        reason = f'Devin review unavailable ({type(exc).__name__}). Check CLI login and hook setup.'
-        if name not in ('PreToolUse', 'UserPromptSubmit', 'Stop'):
-            print(reason, file=sys.stderr)
-            return 2
-        result = halt(reason) if name == 'Stop' else block(name, reason)
+        result = warning(name, diagnostic(exc))
     print(json.dumps(result, ensure_ascii=False))
     return 0
 
