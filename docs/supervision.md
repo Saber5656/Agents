@@ -59,7 +59,9 @@ window. This does not call Devin. No active cooldown does not prove health.
 Check `devin auth status` and `devin models` separately. Successful login
 and model listing do not establish inference availability.
 
-The CLI has a 25-second timeout per attempt. A free-model rate limit pauses
+Planning, observation and tool checks time out after 25 seconds per attempt.
+A final answer review can take up to 75 seconds within the 95-second hook
+timeout. Both timeouts are advisory. A free-model rate limit pauses
 new supervision calls across turns until the reported UTC reset time, or
 60 seconds if unknown. Timeouts, a missing CLI and other nonzero exits
 pause attempts for 30 seconds. The next eligible hook tries again. The

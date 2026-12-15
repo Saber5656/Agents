@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
+from functools import partial
 import json
 import re
 from pathlib import Path
@@ -19,6 +20,7 @@ class Supervisor:
     provider: str
     model: str
     invoke: Callable[[str, str], tuple[str, str]]
+    final_review: Callable[[str, str], tuple[str, str]] | None = None
 
     @property
     def identity(self):
@@ -75,13 +77,13 @@ def _cli_failure(error):
     return Unavailable(f'CLI exit {error.returncode}', now + 30)
 
 
-def devin(model, request):
+def devin(model, request, *, timeout=25):
     path = health_path()
     failure = cooldown(path)
     if failure:
         raise failure
     try:
-        return _invoke_devin(model, request)
+        return _invoke_devin(model, request, timeout)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as error:
         failure = _cli_failure(error)
     # Lock only while comparing deadlines. A late timeout must not shorten a quota wait.
@@ -97,7 +99,7 @@ def devin(model, request):
     raise failure
 
 
-def _invoke_devin(model, request):
+def _invoke_devin(model, request, timeout):
     home = Path.home()
     cli = home/'.local/bin/devin'
     env = {'HOME': str(home), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin', 'NO_COLOR': '1'}
@@ -112,7 +114,7 @@ def _invoke_devin(model, request):
                                  '--config', str(config), '--sandbox', '--export', str(export),
                                  '--prompt-file', str(prompt), '-p'], cwd=ROOT, env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                stderr=subprocess.PIPE, timeout=25, check=True)
+                                stderr=subprocess.PIPE, timeout=timeout, check=True)
         trajectory = json.loads(export.read_text())
         if any(step.get('tool_calls') for step in trajectory['steps']):
             raise ValueError('unexpected tool call')
@@ -123,7 +125,9 @@ def _invoke_devin(model, request):
         return reply.actual_model, reply.text
 
 
-ORIGINAL = Supervisor('devin', 'swe-2-1-medium', devin)
+# Full answer reviews can exceed the command budget. Keep a margin below
+# Codex's 95-second outer timeout so we can return an advisory on failure.
+ORIGINAL = Supervisor('devin', 'swe-2-1-medium', devin, final_review=partial(devin, timeout=75))
 ACTIVE = ORIGINAL
 OBSERVER = Supervisor('devin', 'swe-2-1-low', devin)
 

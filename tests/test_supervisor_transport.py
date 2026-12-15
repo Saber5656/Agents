@@ -23,6 +23,19 @@ class SupervisorTransportTests(unittest.TestCase):
     def fail_cli(self, message):
         self.cli.side_effect = subprocess.CalledProcessError(1, ['private'], stderr=message.encode())
 
+    def test_only_final_review_uses_the_longer_timeout(self):
+        from harness import supervision
+        self.cli.side_effect = subprocess.TimeoutExpired('private', 1)
+        for stage, limit in [('plan', 25), ('observe', 25), ('check', 25), ('review', 75)]:
+            with self.subTest(stage=stage):
+                self.now += 120
+                decision, note = supervision.assess(stage, {})
+                self.assertEqual(decision, 'unavailable')
+                self.assertIn('timeout', note)
+                self.assertEqual(self.cli.call_args.kwargs['timeout'], limit)
+                self.assertEqual(provider.cooldown(provider.health_path()).reason, 'timeout')
+        self.assertEqual(self.cli.call_count, 4)
+
     def test_rate_limit_shared_and_recovers_at_reset(self):
         self.fail_cli('private: Reached free model rate limit. Your limit will reset in 54 minutes (at 10:16 UTC).')
         for reviewer in (provider.ACTIVE, provider.OBSERVER):
@@ -117,11 +130,17 @@ class HookProcessTests(unittest.TestCase):
             invoke('SessionStart')
             invoke('UserPromptSubmit')
             health = home/'.local/state/agents/supervision/devin-health.json'
+            # The worker writes the cooldown before posting the same warning.
+            # Exercise both sources of the notice deterministically.
+            turn, = health.parent.glob('*.turn')
             end = monotonic() + 5
-            while not health.exists() and monotonic() < end:
+            while 'watch' in json.loads(turn.read_bytes()) and monotonic() < end:
                 sleep(0.05)
+            state = json.loads(turn.read_bytes())
+            self.assertNotIn('watch', state)
+            self.assertIn('rate limit', state['feedback'][0]['note'])
             self.assertTrue(health.exists())
             for event in ('PreToolUse','PostToolUse','Stop','UserPromptSubmit'):
-                self.assertIn('rate limit', str(invoke(event)))
+                self.assertEqual(str(invoke(event)).count('rate limit'), 1)
             self.assertEqual(invoke()['state'], 'cooldown')
             self.assertEqual((home/'count').read_text().splitlines(), ['called'])

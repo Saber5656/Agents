@@ -125,7 +125,8 @@ def request_decision(stage, data):
         subject = data['history'][-1]['action']
     elif stage in ('plan', 'review'):
         subject = data.get('request' if stage == 'plan' else 'answer', '')
-    return parse(*reviewer.invoke(reviewer.model, request), expected=reviewer.model, subject=subject)
+    invoke = reviewer.final_review if stage == 'review' and reviewer.final_review else reviewer.invoke
+    return parse(*invoke(reviewer.model, request), expected=reviewer.model, subject=subject)
 
 
 consult = request_decision
@@ -351,9 +352,11 @@ def handle(event, root):
             record.update(stamp(state, name, risk))
             state['history'] = (state['history'] + [record])[-12:]
             notice = queue_locked(path, state)
-            return context(name, '\n'.join(filter(None, (feedback, reason,
-                                                         notice if notice != reason else None)))
-                           or 'Background review pending.')
+            messages = [feedback] if feedback else []
+            for message in (reason, notice):
+                if message and message not in messages and all(n['note'] != message for n in notes):
+                    messages.append(message)
+            return context(name, '\n'.join(messages) or 'Background review pending.')
         if name == 'PostToolUse':
             for record in reversed(state['history']):
                 if (record['call'] == event.get('tool_use_id') and record['tool'] == event['tool_name']
