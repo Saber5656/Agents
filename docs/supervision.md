@@ -22,15 +22,24 @@ affected turn. Never approve a task on the strength of a failed check.
 ## Lifecycle and limits
 
 - SessionStart reads COMMON-AGENTS.md. UserPromptSubmit rereads the quality
-  section, requests a plan and supplies both to Astra.
-- PreToolUse requests a check for each supported action. A rejection denies the
-  action. A stop invalidates the plan. PostToolUse records available status fields.
+  section and starts a private background worker. Plans and corrections are
+  delivered at subsequent tool boundaries. A worker coalesces activity per turn.
+  Superseded guidance is discarded. Pending review never implies approval.
+- PreToolUse continues immediately for a narrow list including pwd, git status
+  and git diff --stat. Edits, compound commands and unknown tools require
+  synchronous review. A denial prevents execution. PostToolUse records available
+  status fields. The final review supersedes any outstanding background work.
 - Stop rereads the quality section and reviews the proposed response with recent
   activity. One correction may be requested. Unresolved objections halt the turn.
   A Stop hook cannot retract text already displayed or reverse side effects.
-- Each model call can add latency and consume Devin quota. No alternate model or
-  API key fallback is configured. Missing plans, invalid replies, wrong models
-  and provider errors block affected operations when the handler runs.
+- Calls use Devin quota. No API key fallback is configured. Missing turn state,
+  invalid replies, wrong models and provider errors block guarded checks.
+  An unavailable observer reports a warning at a later hook.
+- In `harness/supervisors.py`, ACTIVE selects planning, guarded checks and
+  final review. OBSERVER selects follow-up checks (SWE-2.1 Low). For a new
+  provider such as DeepSeek, review authorization and cost, add a read-only
+  adapter returning the observed model ID and JSON reply, and change both
+  selections. ORIGINAL identifies legacy plans. No DeepSeek calls are enabled.
 - This applies to all participating Codex sessions, including CLI workers. Hook
   trust, supported events, timeout behavior and sandbox permissions are host
   controls. Hooks cannot enforce policy on clients that skip them or protect

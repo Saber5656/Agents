@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """Run from a stable, trusted Agents checkout with python3 -I."""
 import json
+import re
 from pathlib import Path
 import shlex
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from harness.context import _atomic_write
-from harness.supervision import EVENTS, main
+from harness.supervision import EVENTS, drain, main
 
 
 def install(target):
@@ -28,6 +29,10 @@ if __name__ == '__main__':
     if sys.argv[1:] == ['--install']:
         install(Path.home()/'.codex/hooks.json')
         print('Registered only. Verify and trust all five commands in Codex /hooks before use.')
+    elif (len(sys.argv) == 4 and sys.argv[1] == '--watch'
+          and re.fullmatch(r'[a-f0-9]{64}\.turn', sys.argv[2])
+          and re.fullmatch(r'[a-f0-9]{32}', sys.argv[3])):
+        drain(Path.home()/'.local/state/agents/supervision'/sys.argv[2], sys.argv[3])
     elif len(sys.argv) == 1:
         raise SystemExit(main())
     else:
