@@ -56,6 +56,12 @@ def health_path():
 
 def cooldown(path):
     """Share the free model pool's backoff across local hooks and workers."""
+    # If another writer held the lock until the deadline, honor both reports.
+    paths = (path, *path.parent.glob(path.stem + '.*.quota'))
+    return max(filter(None, map(_read_quota, paths)), default=None, key=lambda e: e.retry_at)
+
+
+def _read_quota(path):
     try:
         data = json.loads(path.read_text())
         reason, retry = data['reason'], data['retry_at']
@@ -71,10 +77,12 @@ def _cli_failure(error):
     now = time.time()
     if isinstance(error, FileNotFoundError):
         return Unavailable('CLI missing', None)
-    if isinstance(error, subprocess.TimeoutExpired):
-        return Unavailable('timeout', None)
+    # Even a timed-out process may already have reported quota or auth errors.
     message = (error.stderr or b'').decode(errors='replace').lower()
-    if 'rate limit' in message or 'quota exceeded' in message:
+    # Mixed stderr may also contain unrelated auth or permission warnings.
+    limits = ('quota exceeded', 'rate limit', 'rate_limit', 'usage limit',
+              'usage_limit', 'hit your limit', '5-hour limit', '5h limit')
+    if any(marker in message for marker in limits):
         # Prefer the reported UTC reset to rounded durations, including across midnight.
         delay = 60
         match = re.search(r'reset[^\n]{0,100}?(?:at )?([01]?\d|2[0-3]):([0-5]\d) utc', message)
@@ -84,49 +92,88 @@ def _cli_failure(error):
             if delay > 86340:
                 delay = 60
         return Unavailable('rate limit', now + max(1, delay))
-    if any(word in message for word in ('not logged in', 'unauthorized', 'login expired', 'not authenticated')):
+    status = classify('devin', '', message, 1).status
+    if status == 'auth_error' or 'not authenticated' in message:
         return Unavailable('login required', None)
+    if status == 'permission_denied':
+        return Unavailable('permission denied', None)
+    if isinstance(error, subprocess.TimeoutExpired):
+        return Unavailable('timeout', None)
     return Unavailable(f'CLI exit {error.returncode}', None)
 
 
 TIMEOUT = {'plan': 45, 'check': 35, 'observe': 45, 'review': 75}
+# Part of the existing deadline, only for a second read-only Devin verdict.
+RETRY_RESERVE = {'check': 17, 'observe': 22}
 
 
-def devin(model, request, stage='check', *, timeout=None):
+def devin(model, request, stage='check', *, timeout=None, deadline=None):
     path = health_path()
     failure = cooldown(path)
     if failure:
         raise failure
     try:
-        return _invoke_devin(model, request, timeout or TIMEOUT[stage])
+        return _invoke_devin(model, request, timeout if timeout is not None else TIMEOUT[stage], deadline)
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as error:
         failure = _cli_failure(error)
     # Only a provider-reported quota applies across turns. A slow request,
     # local error or login failure cannot suppress another turn's review.
     if failure.reason == 'rate limit':
         try:
-            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-            with path.with_suffix('.lock').open('a') as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                prior = cooldown(path)
-                if prior is None or prior.retry_at < failure.retry_at:
-                    _atomic_write(path, json.dumps({'reason': failure.reason, 'retry_at': failure.retry_at}))
+            _save_quota(path, failure, deadline)
         except OSError:
             pass
     raise failure
 
 
-def _invoke_devin(model, request, timeout):
+def try_lock(lock, deadline=None):
+    """Allow brief contention without letting a stalled writer delay a failure."""
+    end = time.monotonic() + 0.5
+    if deadline is not None:
+        end = min(end, deadline)
+    while True:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            remaining = end - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(remaining, 0.01))
+
+
+def _save_quota(path, failure, deadline):
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with path.with_suffix('.lock').open('a') as lock:
+        if try_lock(lock, deadline):
+            prior = cooldown(path)
+            if prior and prior.retry_at >= failure.retry_at:
+                return
+        else:
+            # Distinct resets must never replace each other without the lock.
+            path = path.with_suffix(f'.{failure.retry_at}.quota')
+        _atomic_write(path, json.dumps({'reason': failure.reason, 'retry_at': failure.retry_at}))
+
+
+def _invoke_devin(model, request, timeout, deadline=None):
     home = Path.home()
     cli = home/'.local/bin/devin'
     env = {'HOME': str(home), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin', 'NO_COLOR': '1'}
     with tempfile.TemporaryDirectory() as tmp:
         folder = Path(tmp)
         config, prompt, export = (folder/n for n in ('config.json', 'request', 'atif.json'))
+        # Isolate review prompts from optional third-party skill catalogs.
+        # Keep native Devin and standard project rules, tool denials and sandbox.
         config.write_text(json.dumps({'auto_update': False, 'subagents_enabled': False,
+                                      'read_config_from': {'claude': False, 'cursor': False, 'codex': False},
                                       'permissions': {'deny': ['*', 'exec', 'read', 'edit', 'write',
                                                                'run_subagent', 'mcp__*']}}))
         prompt.write_text(request)
+        # Include quota checks, counters and file preparation in the shared budget.
+        if deadline is not None:
+            timeout = min(timeout, deadline - time.monotonic())
+            if timeout < 1:
+                raise Unavailable('timeout', None)
         result = subprocess.run([str(cli), '--process-model', 'in-process', '--model', model,
                                  '--config', str(config), '--sandbox', '--export', str(export),
                                  '--prompt-file', str(prompt), '-p'], cwd=ROOT, env=env,

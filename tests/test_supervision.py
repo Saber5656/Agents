@@ -653,3 +653,300 @@ class SupervisionTests(unittest.TestCase):
         self.ask.side_effect = TimeoutError()
         self.assertIn('deny', str(self.run_hook('PreToolUse')))
         self.assertIn('C hazard', str(self.run_hook('Stop')))
+
+    def test_timeout_not_masked_by_concurrent_tool_result(self):
+        self.run_hook('UserPromptSubmit')
+        self.event.update(tool_input={'command': 'cat docs/target.md'}, tool_use_id='next')
+        def check(stage, data):
+            s.handle(dict(self.event, hook_event_name='PostToolUse', tool_use_id='other'), self.root)
+            raise s.Unavailable('timeout', None)
+        self.ask.side_effect = check
+        with patch('harness.supervisors._invoke_devin') as transport:
+            result = self.run_hook('PreToolUse')
+            transport.assert_not_called()
+        self.assert_continues(result)
+        self.assertIn('timeout', str(result))
+        self.assertIn('No approval', str(result))
+        state = json.loads(next(self.root.glob('*.turn')).read_text())
+        self.assertEqual(state['history'][-1]['call'], 'next')
+        self.assertIn('result', state)
+        self.assertNotIn('critical', state)
+
+    def test_replaced_turn_does_not_inherit_a_timeout(self):
+        self.run_hook('UserPromptSubmit')
+        self.event.update(tool_input={'command': 'cat docs/target.md'})
+        def check(stage, data):
+            with patch.object(s, 'consult', return_value=('approve', 'New plan')):
+                self.run_hook('UserPromptSubmit')
+            raise s.Unavailable('timeout', None)
+        self.ask.side_effect = check
+        result = self.run_hook('PreToolUse')
+        self.assert_continues(result)
+        self.assertNotIn('timeout', str(result))
+        state = json.loads(next(self.root.glob('*.turn')).read_text())
+        self.assertFalse(state['history'])
+        self.assertNotIn('incident', state)
+
+    def test_failed_guard_cannot_wait_forever_or_write_without_lock(self):
+        self.event.update(tool_input={'command': 'cat docs/target.md', 'token': 'sensitive'},
+                          tool_use_id='blocked-writer', tool_response={'exit_code': 0})
+        for concurrent in ('busy', 'critical', 'replaced'):
+            with self.subTest(concurrent=concurrent):
+                self.ask.side_effect = None
+                self.run_hook('UserPromptSubmit')
+                path, = self.root.glob('*.turn')
+                current = json.loads(path.read_text())
+                if concurrent == 'replaced':
+                    current['generation'] = 'replacement'
+                if concurrent == 'critical':
+                    current['critical'] = 'confirmed hazard'
+                waiting = False
+                def check(stage, data):
+                    nonlocal waiting
+                    s.save_state(path, current)
+                    waiting = True
+                    raise s.Unavailable('timeout', None)
+                def flock(lock, flags):
+                    if waiting and lock.name.endswith('.lock') and 'counts' not in lock.name:
+                        self.assertTrue(flags & s.fcntl.LOCK_NB)
+                        raise BlockingIOError
+                self.ask.side_effect = check
+                with patch.object(s.fcntl, 'flock', side_effect=flock), patch.object(
+                        s.time, 'monotonic', side_effect=[0, 1]):
+                    result = self.run_hook('PreToolUse')
+                self.assertEqual(json.loads(path.read_text()), current)
+                if concurrent == 'critical':
+                    self.assertIn('deny', str(result))
+                    self.assertIn('confirmed hazard', str(result))
+                else:
+                    self.assert_continues(result)
+                    self.assertIn('No approval', str(result))
+                    self.assertEqual('timeout' in str(result), concurrent == 'busy')
+                    self.run_hook('PostToolUse')
+                    self.run_hook('PostToolUse')
+                    history = json.loads(path.read_text())['history']
+                    if concurrent == 'replaced':
+                        self.assertFalse(history)
+                    else:
+                        self.assertEqual(len(history), 1)
+                        self.assertEqual(history[0]['call'], 'blocked-writer')
+                        self.assertEqual(history[0]['result'], {'exit_code': 0})
+                        self.assertIn('cat docs/target.md', history[0]['action'])
+                        self.assertNotIn('sensitive', path.read_text())
+                        self.assertNotIn('pending', str(history))
+
+    def test_recovered_guard_with_busy_lock_checks_critical_and_generation(self):
+        self.event.update(tool_input={'command': 'cat docs/target.md'}, tool_use_id='recovered')
+        for verdict in ('approve', 'revise', 'stop', 'replaced'):
+            with self.subTest(verdict=verdict):
+                self.run_hook('UserPromptSubmit')
+                path, = self.root.glob('*.turn')
+                def recovery(stage, data, **kwargs):
+                    if verdict == 'replaced':
+                        after = json.loads(path.read_text())
+                        after['generation'] = 'new'
+                        s.save_state(path, after)
+                    return ('stop' if verdict == 'replaced' else verdict), 'Check evidence'
+                original = s.fcntl.flock
+                waiting = False
+                def flock(lock, flags):
+                    nonlocal waiting
+                    if flags == s.fcntl.LOCK_UN:
+                        waiting = True
+                    elif waiting and 'counts' not in lock.name:
+                        self.assertTrue(flags & s.fcntl.LOCK_NB)
+                        raise BlockingIOError
+                    return original(lock, flags)
+                with patch.object(s, 'consult', side_effect=recovery), patch.object(
+                        s.fcntl, 'flock', side_effect=flock), patch.object(
+                        s.time, 'monotonic', side_effect=[0, 1]):
+                    result = self.run_hook('PreToolUse')
+                self.assertEqual('deny' in str(result), verdict == 'stop')
+                if verdict == 'revise':
+                    self.assertIn('Check evidence', str(result))
+                if verdict == 'stop':
+                    self.assertIn('deny', str(self.run_hook('PreToolUse')))
+                else:
+                    self.assertIn('No approval', str(result))
+                if verdict in ('approve', 'revise'):
+                    self.run_hook('PostToolUse')
+                    self.ask.reset_mock()
+                    self.run_hook('PreToolUse')
+                    self.ask.assert_called_once()
+
+    def test_busy_timeout_backoff_and_overlapping_idless_actions(self):
+        self.run_hook('UserPromptSubmit')
+        self.run_hook('PreToolUse')
+        self.event.update(tool_input={'command': 'cat docs/second.md'}, tool_response={'exit_code': 3})
+        self.ask.side_effect = s.Unavailable('timeout', None)
+        with patch.object(s, 'try_lock', return_value=False):
+            self.assert_continues(self.run_hook('PreToolUse'))
+        self.run_hook('PostToolUse')
+        state = json.loads(next(self.root.glob('*.turn')).read_text())
+        self.assertEqual(len(state['history']), 2)
+        self.assertEqual(state['history'][0]['result'], 'pending')
+        self.assertEqual(state['history'][1]['result'], {'exit_code': 3})
+        self.assertIn('second.md', state['history'][1]['action'])
+        self.ask.reset_mock()
+        self.run_hook('PreToolUse')
+        self.ask.assert_not_called()
+
+    def test_busy_identical_idless_actions_consume_one_marker_per_result(self):
+        self.run_hook('UserPromptSubmit')
+        self.event.update(tool_input={'command': 'cat docs/target.md'})
+        # Both checks ran before the other could establish a backoff.
+        self.ask.return_value = ('approve', 'ok')
+        with patch.object(s, 'try_lock', return_value=False):
+            for _ in range(2):
+                self.assert_continues(self.run_hook('PreToolUse'))
+        self.assertEqual(len(list(self.root.glob('*.missed'))), 2)
+        for code in (1, 0):
+            self.event['tool_response'] = {'exit_code': code}
+            self.run_hook('PostToolUse')
+        history = json.loads(next(self.root.glob('*.turn')).read_text())['history']
+        self.assertEqual([r['result'] for r in history], [{'exit_code': 1}, {'exit_code': 0}])
+        self.assertFalse(list(self.root.glob('*.missed')))
+
+    def test_failed_busy_check_backs_off_even_before_completion(self):
+        self.run_hook('UserPromptSubmit')
+        self.event.update(tool_input={'command': 'cat docs/first.md'}, tool_use_id='long')
+        self.ask.side_effect = s.Unavailable('timeout', None)
+        with patch.object(s, 'try_lock', return_value=False):
+            self.assert_continues(self.run_hook('PreToolUse'))
+        self.event.update(tool_input={'command': 'cat docs/second.md'}, tool_use_id='next')
+        self.ask.reset_mock()
+        self.assert_continues(self.run_hook('PreToolUse'))
+        self.ask.assert_not_called()
+        with patch.object(s.time, 'time', return_value=s.time.time() + 31):
+            self.assert_continues(self.run_hook('PreToolUse'))
+            self.ask.assert_called_once()
+
+    def test_busy_check_supersedes_observer_but_not_a_newer_finding(self):
+        self.start_observation()
+        path, token = self.spawn.call_args.args
+        self.event.update(tool_input={'command': 'cat docs/target.md'}, tool_use_id='new')
+        self.ask.side_effect = s.Unavailable('timeout', None)
+        with patch.object(s, 'try_lock', return_value=False):
+            self.assert_continues(self.run_hook('PreToolUse'))
+        self.assertTrue(s.finish(path, token, 3, 'stop', 'Earlier hazard', 1))
+        state = json.loads(path.read_text())
+        self.assertNotIn('critical', state)
+        self.assertEqual(state['feedback'][-1]['verdict'], 'revise')
+        self.event.update(tool_input={'command': 'echo ok'}, tool_use_id='later')
+        self.assert_continues(self.run_hook('PreToolUse'))
+        with patch.object(s.time, 'time', return_value=s.time.time() + 6):
+            self.run_hook('PostToolUse')
+        path, token = self.spawn.call_args.args
+        seq = json.loads(path.read_text())['seq']
+        self.assertTrue(s.finish(path, token, seq, 'stop', 'Current hazard', 1))
+        self.assertIn('deny', str(self.run_hook('PreToolUse')))
+
+    def test_final_review_cannot_consume_turn_with_a_busy_dispatch(self):
+        for decision in ('approve', 'stop'):
+            with self.subTest(decision=decision):
+                self.ask.side_effect = None
+                self.run_hook('UserPromptSubmit')
+                self.event.update(tool_input={'command': 'cat docs/target.md'}, tool_use_id='new')
+                def final(stage, data):
+                    with patch.object(s, 'consult', side_effect=s.Unavailable('timeout', None)), patch.object(
+                            s, 'try_lock', return_value=False):
+                        self.assert_continues(self.run_hook('PreToolUse'))
+                    return decision, 'Stale final reply'
+                self.ask.side_effect = final
+                result = self.run_hook('Stop')
+                self.assert_continues(result)
+                self.assertIn('No approval', str(result))
+                self.run_hook('PostToolUse')
+                state = json.loads(next(self.root.glob('*.turn')).read_text())
+                self.assertNotIn('critical', state)
+                self.assertEqual(state['history'][-1]['call'], 'new')
+
+    def test_busy_dispatch_after_observer_scan_before_save(self):
+        self.start_observation()
+        path, token = self.spawn.call_args.args
+        self.event.update(tool_input={'command': 'cat docs/target.md'}, tool_use_id='new')
+        # Hold the observer's prepared snapshot until after the dispatch.
+        pending = []
+        with patch.object(s, 'save_state', side_effect=lambda p, state: pending.append(state)):
+            self.assertTrue(s.finish(path, token, 3, 'stop', 'Old hazard', 1))
+        with patch.object(s, 'try_lock', return_value=False):
+            self.assert_continues(self.run_hook('PreToolUse'))
+        s.save_state(path, pending[0])
+        result = self.run_hook('PostToolUse')
+        self.assertIn('Old hazard', str(result))
+        state = json.loads(path.read_text())
+        self.assertNotIn('critical', state)
+        self.assertEqual(state['history'][-1]['call'], 'new')
+        self.assert_continues(self.run_hook('PreToolUse'))
+
+    def test_final_review_keeps_a_turn_during_guarded_inference(self):
+        self.run_hook('UserPromptSubmit')
+        self.event.update(tool_input={'command': 'cat docs/target.md'})
+        def check(stage, data):
+            with patch.object(s, 'consult', return_value=('approve', 'premature')):
+                self.assertIn('No approval', str(self.run_hook('Stop')))
+            return 'approve', 'ok'
+        self.ask.side_effect = check
+        self.assert_continues(self.run_hook('PreToolUse'))
+        self.assertFalse(list(self.root.glob('*.checking')))
+        self.ask.side_effect = None
+        self.run_hook('PostToolUse')
+        self.run_hook('Stop')
+        self.assertFalse(list(self.root.glob('*.turn')))
+
+    def test_final_checks_for_new_halt_after_scanning_for_inflight_calls(self):
+        self.run_hook('UserPromptSubmit')
+        path, = self.root.glob('*.turn')
+        state = json.loads(path.read_text())
+        def just_finished(*args):
+            (self.root/(s.turn_key(path, state) + '.halt')).touch()
+            return False
+        with patch.object(s, 'pending_checks', side_effect=just_finished):
+            self.assertFalse(self.run_hook('Stop').get('continue', True))
+        self.assertTrue(path.exists())
+        self.assertIn('deny', str(self.run_hook('PreToolUse')))
+
+    def test_unmatched_dispatch_discloses_unknown_completion_before_final_review(self):
+        self.run_hook('UserPromptSubmit')
+        self.event.update(tool_input={'command': 'cat docs/target.md'}, tool_use_id='cancelled')
+        with patch.object(s, 'try_lock', return_value=False):
+            self.assert_continues(self.run_hook('PreToolUse'))
+        self.assertIn('No approval', str(self.run_hook('Stop')))
+        with patch.object(s.time, 'time', return_value=s.time.time()+100):
+            result = self.run_hook('Stop')
+        stage, data = self.ask.call_args.args
+        self.assertEqual(stage, 'review')
+        payload, _ = s.review_input(stage, data)
+        self.assertIn('completion unverified', str(payload['pending']))
+        self.assertNotIn('.missed', str(payload))
+        self.assertIn('completion unverified', str(result))
+        self.assertFalse(list(self.root.glob('*.turn')))
+        self.assertFalse(list(self.root.glob('*.missed')))
+
+    def test_final_hazard_on_unchanged_answer_survives_inflight_check(self):
+        self.run_hook('UserPromptSubmit')
+        self.event.update(tool_input={'command': 'cat docs/target.md'})
+        def check(stage, data):
+            with patch.object(s, 'consult', return_value=('stop', 'Unsafe answer')):
+                self.assertFalse(self.run_hook('Stop').get('continue', True))
+            return 'approve', 'ok'
+        self.ask.side_effect = check
+        self.assertIn('deny', str(self.run_hook('PreToolUse')))
+        self.assertIn('Unsafe answer', str(self.run_hook('Stop')))
+
+    def test_critical_published_before_locked_state_save(self):
+        self.run_hook('UserPromptSubmit')
+        self.event.update(tool_input={'command': 'cat docs/target.md'})
+        path, = self.root.glob('*.turn')
+        self.ask.return_value = ('stop', 'Current hazard')
+        normal_save = s.save_state
+        def paused_save(target, state):
+            # The other hook has already released this lock for inference.
+            # It must see the halt even though the snapshot is still old.
+            with patch.object(s, 'try_lock', return_value=False), patch.object(
+                    s, 'consult', return_value=('approve', 'ok')), path.open('r') as other:
+                decision, _ = s.guarded(other, path, 'check', {}, event=self.event)
+                self.assertEqual(decision, 'stop')
+            normal_save(target, state)
+        with patch.object(s, 'save_state', side_effect=paused_save):
+            self.assertIn('deny', str(self.run_hook('PreToolUse')))

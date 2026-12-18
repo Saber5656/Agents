@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import tempfile
 import sys
 import uuid
 from contextlib import contextmanager
@@ -15,7 +16,8 @@ import time
 
 from .context import _atomic_write
 from .runner import ROOT, load_dotenv, redact
-from .supervisors import ACTIVE, ORIGINAL, OBSERVER, Unavailable, cooldown, routine, unique_fields
+from .supervisors import (ACTIVE, ORIGINAL, OBSERVER, RETRY_RESERVE, TIMEOUT,
+                          Unavailable, cooldown, devin, routine, try_lock, unique_fields)
 
 MODEL = ACTIVE.model
 EVENTS = ('SessionStart', 'UserPromptSubmit', 'PreToolUse', 'PostToolUse', 'Stop')
@@ -83,7 +85,90 @@ def outcome(response):
     return 'unknown'
 
 
+def turn_key(path, state):
+    key = json.dumps([path.name, state.get('generation'), state.get('provider')])
+    return hashlib.sha256(key.encode()).hexdigest()
+
+
+def missed_key(path, state, event):
+    # Opaque key for empty markers. Never store another copy of the command.
+    call = event.get('tool_use_id')
+    key = [event['tool_name'], call, None if call else event.get('tool_input')]
+    digest = hashlib.sha256(json.dumps(key, sort_keys=True).encode()).hexdigest()
+    return turn_key(path, state) + '.' + digest
+
+
+def outstanding(path, state, seq):
+    # A missed action was dispatched after the indicated sequence. It can
+    # supersede older observer results, but never a more recent hazard.
+    for marker in path.parent.glob(turn_key(path, state) + '.*.missed'):
+        fields = marker.name.split('.')
+        if len(fields) == 7 and fields[2].isdigit() and int(fields[2]) >= seq:
+            return True
+    return False
+
+
+def unconfirmed_actions(path, state):
+    # Only old gaps disclosed to the reviewer before it started can be
+    # reconciled on final approval. Never infer that a tool ran or succeeded.
+    cutoff = time.time() - 95
+    return {p for p in path.parent.glob(turn_key(path, state) + '.*.missed')
+            if p.stat().st_mtime <= cutoff}
+
+
+def pending_checks(path, state, disclosed=()):
+    # The caller owns the turn lock. A checker that cannot reacquire it
+    # publishes its missed action before its in-flight marker disappears.
+    key = turn_key(path, state)
+    pending = None
+    for active in path.parent.glob(key + '.*.checking'):
+        try:
+            if time.time() - active.stat().st_mtime < 95:
+                pending = 'checking'
+                break
+        except FileNotFoundError:
+            pass
+    if any(p not in disclosed for p in path.parent.glob(key + '.*.missed')):
+        return 'dispatched'
+    return pending
+
+
+def retire_observer(state):
+    state.pop('critical_pending', None)
+    state.pop('observer_stop', None)
+    state.pop('critical', None)
+    for item in state['feedback']:
+        if item['verdict'] == 'stop':
+            item['verdict'] = 'revise'
+
+
+def read_turn(path):
+    state = json.loads(path.read_text())
+    # A missed dispatch may race the observer's last scan and atomic save.
+    # Recheck only observer decisions. A synchronous stop is independent.
+    if 'observer_stop' in state and outstanding(path, state, state['observer_stop']):
+        retire_observer(state)
+    return state
+
+
+def check_after(path, state):
+    until = state.get('check_after', 0)
+    for marker in path.parent.glob(turn_key(path, state) + '.*.failed.missed'):
+        try:
+            until = max(until, marker.stat().st_mtime + 30)
+        except FileNotFoundError:
+            pass
+    return until
+
+
 def expire(root):
+    for pattern in ('*.checking', '*.missed', '*.halt', 'devin-health.*.quota'):
+        for path in root.glob(pattern):
+            try:
+                if path.stat().st_mtime < time.time() - 86400:
+                    path.unlink()
+            except OSError:
+                pass
     for path in root.glob('*.turn'):
         try:
             with (root / (path.name[:2] + '.lock')).open('a') as lock:
@@ -166,13 +251,16 @@ class InvalidResponse(ValueError):
     """A response arrived but did not satisfy the decision contract."""
 
 
-def request_decision(stage, data):
+def request_decision(stage, data, *, timeout=None, deadline=None):
     reviewer = OBSERVER if stage == 'observe' else ACTIVE
     view, subject = review_input(stage, data)
     instructions = TASKS[stage] + ('' if stage == 'plan' else REPLY)
     request = RULES + instructions + '\nStage: ' + stage + '\nPayload: ' + json.dumps(view, ensure_ascii=False)
     expected = reviewer.model_for(stage)
-    reply = reviewer.invoke(expected, request, stage)
+    if reviewer.invoke is devin and timeout is not None:
+        reply = devin(expected, request, stage, timeout=timeout, deadline=deadline)
+    else:
+        reply = reviewer.invoke(expected, request, stage)
     try:
         return parse(*reply, expected=expected, subject=subject, stage=stage)
     except (ValueError, TypeError) as error:
@@ -214,12 +302,31 @@ def count_event(root, stage, *events):
         pass
 
 
+def consult_with_recovery(stage, data, root):
+    # Only the built-in, tool-denied Devin command is safe to repeat.
+    # A replacement handler or custom provider owns its own timeout policy.
+    reviewer = OBSERVER if stage == 'observe' else ACTIVE
+    reserve = RETRY_RESERVE.get(stage)
+    if not reserve or reviewer.invoke is not devin or consult is not request_decision:
+        return consult(stage, data), ()
+
+    deadline = time.monotonic() + TIMEOUT[stage]
+    try:
+        return consult(stage, data, timeout=TIMEOUT[stage] - reserve, deadline=deadline), ()
+    except Unavailable as error:
+        if error.reason != 'timeout' or deadline - time.monotonic() < 1:
+            raise
+    # Reuse the same input, model, quota gate and validation. No tool runs here.
+    count_event(root, stage, 'retries')
+    return consult(stage, data, timeout=reserve, deadline=deadline), ('recovered',)
+
+
 def assess(stage, data, root=None):
     try:
         if root is not None and ACTIVE.provider == 'devin' and (failure := cooldown(root/'devin-health.json')):
             count_event(root, stage, 'skipped')
             return 'unavailable', diagnostic(failure)
-        response = consult(stage, data)
+        response, recovered = consult_with_recovery(stage, data, root)
     except Exception as error:
         details = ()
         if isinstance(error, InvalidResponse):
@@ -229,7 +336,7 @@ def assess(stage, data, root=None):
             details = ('timeouts',)
         count_event(root, stage, 'attempts', 'failed', *details)
         return 'unavailable', diagnostic(error)
-    count_event(root, stage, 'attempts', 'responses', 'valid')
+    count_event(root, stage, 'attempts', 'responses', 'valid', *recovered)
     return response
 
 
@@ -240,33 +347,82 @@ def locked(path):
         yield lock
 
 
-def guarded(lock, path, stage, data):
-    """Release the lock for inference and validate that the turn is still current."""
-    before = json.loads(path.read_text())
-    fcntl.flock(lock, fcntl.LOCK_UN)
+def record_busy_check(path, after, event, result, same_activity):
+    message = 'Turn state busy. No approval.'
+    if result[0] == 'unavailable':
+        message = result[1] + ' Turn state busy.'
+    elif result[0] == 'revise' and same_activity:
+        message += ' Supervisor correction: ' + result[1]
+    # Record each dispatch separately even for identical ID-less inputs.
+    kind = 'failed' if result[0] == 'unavailable' else 'reviewed'
+    if ACTIVE.provider == 'devin' and cooldown(path.parent/'devin-health.json'):
+        kind = 'quota'
+    key = missed_key(path, after, event)
+    marker = path.parent/f"{key}.{after['seq']}.{time.time_ns()}.{uuid.uuid4().hex}.{kind}.missed"
     try:
-        result = assess(stage, data, path.parent)
-    finally:
+        marker.touch(mode=0o600, exist_ok=False)
+    except OSError:
+        message += ' Cannot mark for later observation.'
+    return 'busy', message
+
+
+def confirmed_reason(state):
+    if state.get('critical') and 'observer_stop' not in state:
+        return state['critical']
+    return 'Previously confirmed critical finding in this turn.'
+
+
+def guarded(lock, path, stage, data, *, event=None, disclosed=()):
+    """Release the lock for inference and validate that the turn is still current."""
+    before = read_turn(path)
+    fcntl.flock(lock, fcntl.LOCK_UN)
+    result = assess(stage, data, path.parent)
+    if stage == 'check':
+        busy = not try_lock(lock)
+    else:
         fcntl.flock(lock, fcntl.LOCK_EX)
-    after = json.loads(path.read_text()) if path.exists() else {}
-    stale = ('stale', 'Activity changed during review. No approval.')
+        busy = False
+    # Turn files are atomically replaced. Without the lock, only consult a
+    # snapshot for an existing critical finding or a change of generation.
+    after = read_turn(path) if path.exists() else {}
+    stale = ('busy' if busy else 'stale', 'Activity changed during review. No approval.')
     if not after or any(before.get(k) != after.get(k) for k in ('generation', 'provider')):
         return stale
-    # A new confirmed synchronous hazard is independent of a pending
-    # observer stop. Completing the observed action must not release it.
-    same_activity = before.get('seq') == after.get('seq')
+    # A busy check publishes its halt or dispatch before its in-flight
+    # marker disappears. Scan in that order and always read the halt last.
+    pending = pending_checks(path, after, disclosed) if stage == 'review' else None
+    halt_marker = path.parent/(turn_key(path, after) + '.halt')
+    if halt_marker.exists():
+        return 'stop', confirmed_reason(after)
+    # A check in progress prevents final approval. Only a dispatched action
+    # changes the activity against which a final hazard was established.
+    same_activity = before.get('seq') == after.get('seq') and pending != 'dispatched'
     if result[0] == 'stop' and (stage == 'check' or same_activity):
-        after.pop('watch', None)
-        after.pop('critical_pending', None)
-        after['critical'] = result[1]
+        # Announce the synchronous stop before the slower atomic state save.
+        # It is independent of an observer stop on a pending action.
         try:
-            save_state(path, after)
+            halt_marker.touch(mode=0o600)
         except OSError:
-            pass  # Still refuse the confirmed hazard on this call.
+            pass
+        if not busy:
+            after.pop('watch', None)
+            after.pop('critical_pending', None)
+            after.pop('observer_stop', None)
+            after['critical'] = result[1]
+            try:
+                save_state(path, after)
+            except OSError:
+                pass  # Still refuse the confirmed hazard on this call.
         return result
     if after.get('critical'):
         return 'stop', after['critical']
-    if stage == 'review' and same_activity and result[0] == 'unavailable':
+    if busy:
+        return record_busy_check(path, after, event, result, same_activity)
+    if pending:
+        return result if result[0] == 'unavailable' else stale
+    # Concurrent activity can invalidate a verdict, but must not hide a
+    # failed check. Its handler reloads the current history under this lock.
+    if result[0] == 'unavailable' and (stage == 'check' or (stage == 'review' and same_activity)):
         return result
     if any(before.get(k) != after.get(k) for k in ('seq', 'plan', 'returned')):
         return stale
@@ -297,7 +453,7 @@ def drain(path, token):
         with locked(path):
             if not path.exists():
                 return
-            snapshot = json.loads(path.read_text())
+            snapshot = read_turn(path)
             if snapshot.get('watch') != token or snapshot['provider'] != ACTIVE.identity:
                 return
         started = time.monotonic()
@@ -342,7 +498,7 @@ def finish(path, token, seq, verdict, note, elapsed):
     with locked(path):
         if not path.exists():
             return True
-        state = json.loads(path.read_text())
+        state = read_turn(path)
         if state.get('watch') != token or seq <= state.get('reviewed', 0):
             return True
         state.update(reviewed=seq, latency=round(elapsed, 3))
@@ -356,12 +512,14 @@ def finish(path, token, seq, verdict, note, elapsed):
             state['incident'] = note
         if verdict == 'stop':
             latest = state['history'][-1] if state['history'] else {}
-            changed = max(latest.get('seq', 0), latest.get('completed', 0)) > seq
+            changed = (max(latest.get('seq', 0), latest.get('completed', 0)) > seq
+                       or outstanding(path, state, seq))
             pending = latest.get('result') == 'pending'
             if not done or changed or (pending and not latest.get('call')):
                 verdict, note = 'revise', 'Earlier activity: ' + note
             else:
                 state['critical'] = note
+                state['observer_stop'] = seq
                 if pending:
                     state['critical_pending'] = latest['seq']
             deliver = True
@@ -440,9 +598,11 @@ def handle(event, root):
             return context(name, message + '\n' + quality)
         if not path.exists():
             return warning(name, 'No supervisor state for this turn. No approval.')
-        state = json.loads(path.read_text())
+        state = read_turn(path)
         if state.get("provider", ORIGINAL.identity) != ACTIVE.identity:
             return warning(name, "Supervisor changed. No approval.")
+        if (path.parent/(turn_key(path, state) + '.halt')).exists():
+            return critical(name, confirmed_reason(state))
         if state.get('critical'):
             # Parallel calls may finish in either order. Only completion of
             # the specific pending action can retire its observer finding.
@@ -452,11 +612,7 @@ def handle(event, root):
                     and latest['call'] and latest['call'] == event.get('tool_use_id')
                     and latest['tool'] == event['tool_name']):
                 return critical(name, state['critical'])
-            state.pop('critical_pending')
-            state.pop('critical')
-            for item in state['feedback']:
-                if item['verdict'] == 'stop':
-                    item['verdict'] = 'revise'
+            retire_observer(state)
         state.setdefault("seq", 0)
         state.setdefault("generation", uuid.uuid4().hex)
         state.setdefault("provider", ACTIVE.identity)
@@ -472,17 +628,23 @@ def handle(event, root):
                 decision, reason = 'unavailable', 'Operation too long for supervisor. No approval.'
             elif routine(event['tool_name'], event['tool_input'], event.get('cwd')):
                 risk, decision, reason = 'routine', 'advisory', None
-            elif time.time() < state.get('check_after', 0):
+            elif time.time() < check_after(path, state):
                 risk, decision, reason = 'unchecked', 'skipped', None
                 count_event(root, 'check', 'skipped')
             else:
                 risk = 'guarded'
                 data['action'] = [event['tool_name'], action]
-                decision, reason = guarded(lock, path, 'check', data)
+                # Mark the check under lock so a concurrent final review
+                # cannot remove the turn before the call is accounted for.
+                with tempfile.NamedTemporaryFile(dir=root, prefix=turn_key(path, state) + '.',
+                                                 suffix='.checking'):
+                    decision, reason = guarded(lock, path, 'check', data, event=event)
             if decision == 'stop':
                 return critical(name, reason)
+            if decision == 'busy':
+                return warning(name, reason)
             if risk == 'guarded':
-                latest = json.loads(path.read_text()) if path.exists() else {}
+                latest = read_turn(path) if path.exists() else {}
                 if any(latest.get(k) != state[k] for k in ('generation', 'provider')):
                     return warning(name, reason)
                 # Even a stale decision lets the call run. Record that action
@@ -517,13 +679,29 @@ def handle(event, root):
             return context(name, '\n'.join(messages)) if messages else {}
         if name == 'PostToolUse':
             state['result'] = stamp(state, name, 'result')
-            for record in reversed(state['history']):
-                if (record['call'] == event.get('tool_use_id') and record['tool'] == event['tool_name']
-                        and record['result'] == 'pending'):
-                    record['result'] = outcome(event.get('tool_response'))
-                    record['completed'] = state['seq']
-                    break
+            # An ID-less pending call to the same tool may have different
+            # input. Prefer a matching marker over that weaker match.
+            key = missed_key(path, state, event)
+            marker = min(root.glob(key + '.*.missed'), default=None)
+            if marker:
+                action = json.dumps(scrub(event.get('tool_input', {})), ensure_ascii=False)
+                record = dict(state['result'], risk='unchecked', tool=event['tool_name'],
+                              call=event.get('tool_use_id'), completed=state['seq'],
+                              action=action[:1500] if len(action) <= 32000 else '',
+                              result=outcome(event.get('tool_response')))
+                state['history'] = (state['history'] + [record])[-12:]
+                if marker.name.endswith('.failed.missed'):
+                    state['check_after'] = check_after(path, state)
+            else:
+                for record in reversed(state['history']):
+                    if (record['call'] == event.get('tool_use_id') and record['tool'] == event['tool_name']
+                            and record['result'] == 'pending'):
+                        record['result'] = outcome(event.get('tool_response'))
+                        record['completed'] = state['seq']
+                        break
             notice = queue_locked(path, state)
+            if marker:
+                marker.unlink(missing_ok=True)
             messages = [message for message in (feedback, notice) if message]
             return context(name, '\n'.join(messages)) if messages else {}
         if name != 'Stop':
@@ -533,20 +711,28 @@ def handle(event, root):
         if not data['answer'].strip() or len(data['answer']) > 48000:
             return warning(name, 'Supervisor could not review the answer. Missing or too long. No approval.')
         # Leave the pending review live until the final decision supersedes it.
-        decision, reason = guarded(lock, path, 'review', data)
+        disclosed = unconfirmed_actions(path, state)
+        missing = 'Tool completion unverified. Do not assume execution or success.'
+        if disclosed:
+            data['feedback'] = [*notes, dict(verdict='unavailable', note=missing)]
+        decision, reason = guarded(lock, path, 'review', data, disclosed=disclosed)
         if decision == 'stop':
             return halt('Critical supervisor finding: ' + reason)
         if decision in ('stale', 'unavailable'):
-            latest = json.loads(path.read_text()) if path.exists() else {}
+            latest = read_turn(path) if path.exists() else {}
             if latest.get('generation') != state['generation']:
                 return warning(name, reason)
             corrections = [note['note'] for note in latest.get('feedback', []) if note['verdict'] == 'revise']
+            if disclosed:
+                corrections.append(missing)
             return warning(name, '\n'.join([reason, *corrections]))
         count_event(root, 'review', 'issued')
         # Include corrections posted while the synchronous reviewer was running.
-        notes = json.loads(path.read_text()).get('feedback', [])
+        notes = read_turn(path).get('feedback', [])
         advice = [note['note'] for note in notes if note['verdict'] == 'revise']
         notices = [note['note'] for note in notes if note['verdict'] == 'unavailable']
+        if disclosed:
+            notices.append(missing)
         if decision == 'approve' and advice:
             notices.append('Earlier supervisor advice: ' + '\n'.join(advice))
         notice = warning(name, '\n'.join(notices)) if notices else {}
@@ -563,6 +749,8 @@ def handle(event, root):
             return {**notice, 'decision': 'block', 'reason': quality + '\nSupervisor requested corrections: ' +
                     corrections + '\nKeep the original scope: ' + state['request']}
         path.unlink()
+        for marker in disclosed:
+            marker.unlink(missing_ok=True)
         return notice
 
 

@@ -70,12 +70,38 @@ use an outage as permission for publication, charges or destructive work.
 When assignment fails, the hook explicitly instructs Astra to proceed from
 the request. Time limits are 45 seconds for assignment, 35 for guarded checks,
 45 for background observation and 75 for final review. Each synchronous
-attempt fits within the 95-second host timeout. After a failed check or
-observation, that stage backs off for 30 seconds in that turn. Identical
-warnings are suppressed during the incident. Final review still reports
-failure. Only an explicit Devin rate limit pauses new calls across turns
-until the reported UTC reset time, or 60 seconds if unknown. The next eligible
-hook retries. Private `devin-health.json` contains a reason and retry time.
+hook has a 95-second host timeout. For the built-in read-only Devin reviewer,
+a guarded check has 18 seconds for the initial call and up to 17 seconds
+for one retry. An observation has 23 seconds and up to 22 seconds. The retry
+uses only the remaining budget. It repeats the same review on the same model,
+never the tool operation. It consumes another free-model call. A slow first
+reply can be cut short to leave room for this retry. A timeout is the only
+retry trigger. Explicit quota, login and permission errors take precedence
+over timeouts. Those errors, malformed replies and custom adapters do not
+trigger retries. Assignment and final review retain one attempt each.
+
+After a failed check or observation, that stage backs off for 30 seconds
+in that turn. A failed check still reports its cause if tool activity changes
+during the wait. If a check cannot reacquire the turn lock within half a
+second, a confirmed critical finding still stops work. A synchronous stop
+publishes an empty `.halt` marker for the current turn before saving state. Otherwise the
+hook warns without overwriting turn state. An empty `.missed` marker per
+call lets the matching completion restore the redacted action for observation.
+The marker immediately supersedes older observer findings. It starts the
+per-turn backoff only if the review itself failed without a shared pause.
+A temporary empty `.checking` file covers each guarded invocation. A final
+review cannot approve or remove a turn with a live check or a new missed
+action. An in-flight check alone cannot cancel a critical finding on an
+unchanged answer. After 95 seconds without a matching completion, a fresh final review
+can assess the answer with an explicit missing-result notice. The hook also
+reports the gap to Astra. Approval of the answer cannot verify the action.
+A different turn cannot inherit these results. Identical warnings are
+suppressed when state can be saved. Final review still reports failure. Only an explicit Devin rate limit pauses new calls across turns
+until the reported UTC reset time, or 60 seconds if unknown. Saving that
+shared pause is best effort. If another process holds the lock for half a
+second or the remaining budget expires, a separate quota file preserves
+the reset. The latest valid reset applies. Private `devin-health.json` and
+any `devin-health.*.quota` files contain only a reason and retry time.
 The hook does not record provider stderr. No paid fallback is configured.
 
 Run `python3 -I scripts/codex-supervision.py --status` to see the configured
@@ -83,7 +109,10 @@ models, quota wait and best-effort counters for the current UTC day and
 configuration. `attempts` counts attempted reviews. `responses` counts returned
 model replies before decision validation. `valid` and `invalid` show validation
 outcomes. `failed` includes invalid replies and transport failures, with
-`timeouts` counted separately. `skipped` counts throttled requests and
+`timeouts` counting reviews that ended in timeout. Each review counts once
+even when retried. `retries` counts entries into the retry path, subject to
+the same quota check. `recovered` counts validated replies on retry.
+`skipped` counts throttled requests and
 ineligible submissions. `issued` counts prepared
 hook outputs for assignments, guarded feedback and final decisions. A valid
 reply may be stale. Counters alone cannot prove that Astra saw or followed an
@@ -134,7 +163,12 @@ that skip them or protect their code from unrestricted local writes.
 
 ## Data flow
 
-The selected supervisor receives only the redacted prompt for assignment.
+The built-in Devin command turns off optional [configuration imports](https://docs.devin.ai/cli/reference/configuration/read-config-from)
+from Claude, Cursor and Codex in its temporary configuration. Native Devin
+and standard project rules still load. Tool denials and the sandbox remain
+in force. The shared user configuration is unchanged.
+
+The only task input supplied by the hook for assignment is the redacted prompt.
 Later stages receive that prompt, the assignment and either the proposed tool
 arguments, up to three recent operations for observation, or up to twelve
 operations, pending feedback, quality rules and proposed answer for review. Tool responses contribute only
@@ -143,4 +177,5 @@ verification evidence in the answer. Redaction is best effort. Do not submit
 secrets or material that cannot be shared with the configured provider. Account-side retention
 also applies. Local turn state lives under `~/.local/state/agents/supervision`
 with private permissions. Approved completion removes the turn data. New submissions prune abandoned
-turns older than 24 hours. Up to 256 empty lock files can remain.
+turns, empty check and recovery markers and extra quota files older than 24 hours.
+Up to 256 empty turn lock files can remain.
