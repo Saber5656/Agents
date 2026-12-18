@@ -3,12 +3,16 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 import fcntl
 from functools import partial
+import hashlib
 import json
+import os
 import re
 from pathlib import Path
+import stat
 import subprocess
 import tempfile
 import time
+import tomllib
 from typing import Callable
 
 from .context import _atomic_write
@@ -19,12 +23,18 @@ from .runner import ROOT, classify
 class Supervisor:
     provider: str
     model: str
-    invoke: Callable[[str, str], tuple[str, str]]
-    final_review: Callable[[str, str], tuple[str, str]] | None = None
+    invoke: Callable[[str, str, str], tuple[str, str]]
+    configuration: str = ''
+    task_model: str = ''
+
+    def model_for(self, stage):
+        if stage in ('plan', 'check') and self.task_model:
+            return self.task_model
+        return self.model
 
     @property
     def identity(self):
-        return [self.provider, self.model]
+        return [self.provider, self.model] + ([self.configuration] if self.configuration else [])
 
 
 class Unavailable(Exception):
@@ -33,6 +43,9 @@ class Unavailable(Exception):
     def __init__(self, reason, retry_at):
         self.reason = reason
         self.retry_at = retry_at
+        if retry_at is None:
+            super().__init__(reason)
+            return
         reset = datetime.fromtimestamp(retry_at, timezone.utc).strftime('%Y-%m-%d %H:%M:%S UTC')
         super().__init__(f'{reason}, retry after {reset}')
 
@@ -46,8 +59,7 @@ def cooldown(path):
     try:
         data = json.loads(path.read_text())
         reason, retry = data['reason'], data['retry_at']
-        if (isinstance(reason, str)
-                and re.fullmatch(r'rate limit|login required|CLI missing|timeout|CLI exit -?[0-9]{1,4}', reason)
+        if (reason == 'rate limit'
                 and type(retry) in (float, int) and time.time() < retry <= time.time() + 86400):
             return Unavailable(reason, retry)
     except (OSError, ValueError, KeyError, TypeError):
@@ -58,9 +70,9 @@ def cooldown(path):
 def _cli_failure(error):
     now = time.time()
     if isinstance(error, FileNotFoundError):
-        return Unavailable('CLI missing', now + 30)
+        return Unavailable('CLI missing', None)
     if isinstance(error, subprocess.TimeoutExpired):
-        return Unavailable('timeout', now + 30)
+        return Unavailable('timeout', None)
     message = (error.stderr or b'').decode(errors='replace').lower()
     if 'rate limit' in message or 'quota exceeded' in message:
         # Prefer the reported UTC reset to rounded durations, including across midnight.
@@ -73,29 +85,34 @@ def _cli_failure(error):
                 delay = 60
         return Unavailable('rate limit', now + max(1, delay))
     if any(word in message for word in ('not logged in', 'unauthorized', 'login expired', 'not authenticated')):
-        return Unavailable('login required', now + 30)
-    return Unavailable(f'CLI exit {error.returncode}', now + 30)
+        return Unavailable('login required', None)
+    return Unavailable(f'CLI exit {error.returncode}', None)
 
 
-def devin(model, request, *, timeout=25):
+TIMEOUT = {'plan': 45, 'check': 35, 'observe': 45, 'review': 75}
+
+
+def devin(model, request, stage='check', *, timeout=None):
     path = health_path()
     failure = cooldown(path)
     if failure:
         raise failure
     try:
-        return _invoke_devin(model, request, timeout)
+        return _invoke_devin(model, request, timeout or TIMEOUT[stage])
     except (subprocess.CalledProcessError, subprocess.TimeoutExpired, FileNotFoundError) as error:
         failure = _cli_failure(error)
-    # Lock only while comparing deadlines. A late timeout must not shorten a quota wait.
-    try:
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        with path.with_suffix('.lock').open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX)
-            prior = cooldown(path)
-            if prior is None or prior.retry_at < failure.retry_at:
-                _atomic_write(path, json.dumps({'reason': failure.reason, 'retry_at': failure.retry_at}))
-    except OSError:
-        pass  # The original diagnostic remains useful on a read-only filesystem.
+    # Only a provider-reported quota applies across turns. A slow request,
+    # local error or login failure cannot suppress another turn's review.
+    if failure.reason == 'rate limit':
+        try:
+            path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            with path.with_suffix('.lock').open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX)
+                prior = cooldown(path)
+                if prior is None or prior.retry_at < failure.retry_at:
+                    _atomic_write(path, json.dumps({'reason': failure.reason, 'retry_at': failure.retry_at}))
+        except OSError:
+            pass
     raise failure
 
 
@@ -125,11 +142,92 @@ def _invoke_devin(model, request, timeout):
         return reply.actual_model, reply.text
 
 
-# Full answer reviews can exceed the command budget. Keep a margin below
-# Codex's 95-second outer timeout so we can return an advisory on failure.
-ORIGINAL = Supervisor('devin', 'swe-2-1-medium', devin, final_review=partial(devin, timeout=75))
-ACTIVE = ORIGINAL
-OBSERVER = Supervisor('devin', 'swe-2-1-low', devin)
+def _command(path, model, request, stage):
+    """A trusted local adapter owns provider-specific arguments and authentication."""
+    data = json.dumps(dict(model=model, stage=stage, prompt=request), ensure_ascii=False)
+    run = subprocess.run([str(path)], cwd=ROOT, input=data.encode(), capture_output=True,
+                         env={'HOME': str(Path.home()), 'PATH': '/opt/homebrew/bin:/usr/bin:/bin'},
+                         timeout=TIMEOUT[stage], check=True)
+    if len(run.stdout) > 65536:
+        raise ValueError('oversized adapter response')
+    envelope = json.loads(run.stdout, object_pairs_hook=unique_fields)
+    if not isinstance(envelope, dict) or set(envelope) != {'model', 'response'}:
+        raise ValueError('invalid adapter result')
+    return envelope['model'], json.dumps(envelope['response'], ensure_ascii=False, allow_nan=False)
+
+
+def unique_fields(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError('duplicate fields')
+    return value
+
+
+def _invalid_config(*args):
+    raise Unavailable('invalid supervisor configuration', None)
+
+
+ORIGINAL = Supervisor('devin', 'swe-2-1-medium', devin, task_model='swe-2-1-low')
+FREE_MODELS = {ORIGINAL.model, 'swe-2-1-low'}
+
+
+def trusted_path(path, *, config=False):
+    if not path.is_absolute():
+        raise ValueError('absolute path required')
+    resolved = path.resolve(strict=True)
+    if path != resolved:
+        raise ValueError('configuration and adapter require physical paths')
+    info = resolved.stat()
+    owners = {os.getuid()} if config else {0, os.getuid()}
+    if not stat.S_ISREG(info.st_mode) or info.st_uid not in owners or info.st_mode & 0o022:
+        raise ValueError('untrusted file')
+    # A root-owned sticky directory protects its existing entries.
+    for directory in resolved.parents:
+        parent = directory.stat()
+        sticky = parent.st_uid == 0 and parent.st_mode & stat.S_ISVTX
+        if parent.st_uid not in {0, os.getuid()} or (parent.st_mode & 0o022 and not sticky):
+            raise ValueError('replaceable file')
+    return resolved
+
+
+def configured():
+    """One user-owned setting controls every stage, including the detached worker."""
+    path = Path.home()/'.config/agents/supervision.toml'
+    try:
+        if not path.exists() and not path.is_symlink():
+            return ORIGINAL, Supervisor('devin', 'swe-2-1-low', devin)
+        path = trusted_path(path, config=True)
+        if path.stat().st_size > 8192:
+            raise ValueError('oversized configuration')
+        raw = path.read_bytes()
+        config = tomllib.loads(raw.decode())
+        provider, model = config['provider'], config['model']
+        observer = config.get('observer_model', model)
+        task = config.get('task_model', model)
+        if not all(isinstance(m, str) and re.fullmatch(r'[A-Za-z0-9_./:-]{1,128}', m)
+                   for m in (model, task, observer)):
+            raise ValueError('invalid model')
+        if provider == 'devin' and {model, task, observer} <= FREE_MODELS:
+            invoke = devin
+        elif provider == 'command':
+            command = trusted_path(Path(config.pop('command')))
+            if not os.access(command, os.X_OK):
+                raise ValueError('invalid adapter')
+            raw += b'\0' + os.fsencode(command)
+            invoke = partial(_command, command)
+        else:
+            raise ValueError('unknown provider or model')
+        if set(config) - {'provider', 'model', 'task_model', 'observer_model'}:
+            raise ValueError('unknown settings')
+        fingerprint = hashlib.sha256(raw).hexdigest()
+        return (Supervisor(provider, model, invoke, fingerprint, task),
+                Supervisor(provider, observer, invoke, fingerprint))
+    except (ValueError, KeyError, TypeError, OSError, RuntimeError):
+        invalid = Supervisor('unavailable', 'invalid', _invalid_config)
+        return invalid, invalid
+
+
+ACTIVE, OBSERVER = configured()
 
 
 def routine(tool, args, cwd=None):

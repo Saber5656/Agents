@@ -26,14 +26,14 @@ class SupervisorTransportTests(unittest.TestCase):
     def test_only_final_review_uses_the_longer_timeout(self):
         from harness import supervision
         self.cli.side_effect = subprocess.TimeoutExpired('private', 1)
-        for stage, limit in [('plan', 25), ('observe', 25), ('check', 25), ('review', 75)]:
+        for stage, limit in [('plan', 45), ('observe', 45), ('check', 35), ('review', 75)]:
             with self.subTest(stage=stage):
                 self.now += 120
                 decision, note = supervision.assess(stage, {})
                 self.assertEqual(decision, 'unavailable')
                 self.assertIn('timeout', note)
                 self.assertEqual(self.cli.call_args.kwargs['timeout'], limit)
-                self.assertEqual(provider.cooldown(provider.health_path()).reason, 'timeout')
+                self.assertIsNone(provider.cooldown(provider.health_path()))
         self.assertEqual(self.cli.call_count, 4)
 
     def test_rate_limit_shared_and_recovers_at_reset(self):
@@ -68,13 +68,14 @@ class SupervisorTransportTests(unittest.TestCase):
                 with self.assertRaisesRegex(provider.Unavailable, expected) as failure:
                     provider.devin(provider.ACTIVE.model, 'private')
                 self.assertNotIn('private', str(failure.exception))
+                self.assertIsNone(provider.cooldown(provider.health_path()))
 
-    def test_simultaneous_quota_and_short_timeout_keep_longer_wait(self):
+    def test_simultaneous_rate_limits_keep_longer_wait(self):
         path = provider.health_path()
         path.parent.mkdir(parents=True)
-        path.write_text(json.dumps({'reason': 'timeout', 'retry_at': self.now + 30}))
+        path.write_text(json.dumps({'reason': 'rate limit', 'retry_at': self.now + 30}))
         self.fail_cli('Reached free model rate limit. Reset at 10:16 UTC')
-        # A timeout is being saved when the other, earlier request returns.
+        # A shorter rate limit is being saved when the other, earlier request returns.
         holder = """import fcntl, sys, time
 with open(sys.argv[1], 'a') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
@@ -88,7 +89,7 @@ with open(sys.argv[1], 'a') as lock:
             with patch.object(provider, 'cooldown', side_effect=lambda p: prior(p) if self.cli.called else None):
                 with self.assertRaises(provider.Unavailable):
                     provider.devin(provider.ACTIVE.model, 'test')
-        self.assertEqual(provider.cooldown(path).reason, 'rate limit')
+        self.assertEqual(provider.cooldown(path).retry_at, self.now + 54 * 60)
 
     def test_corrupt_cooldown_cannot_suppress_future_checks(self):
         path = provider.health_path()
@@ -101,7 +102,6 @@ with open(sys.argv[1], 'a') as lock:
 
 class HookProcessTests(unittest.TestCase):
     def test_quota_in_real_hook_processes_and_status(self):
-        from time import monotonic, sleep
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
             cli = home/'.local/bin/devin'
@@ -128,19 +128,14 @@ class HookProcessTests(unittest.TestCase):
                 self.assertIsNot(result.get('continue'), False)
                 return result
             invoke('SessionStart')
-            invoke('UserPromptSubmit')
+            self.assertIn('rate limit', str(invoke('UserPromptSubmit')))
             health = home/'.local/state/agents/supervision/devin-health.json'
-            # The worker writes the cooldown before posting the same warning.
-            # Exercise both sources of the notice deterministically.
             turn, = health.parent.glob('*.turn')
-            end = monotonic() + 5
-            while 'watch' in json.loads(turn.read_bytes()) and monotonic() < end:
-                sleep(0.05)
             state = json.loads(turn.read_bytes())
             self.assertNotIn('watch', state)
-            self.assertIn('rate limit', state['feedback'][0]['note'])
+            self.assertIn('rate limit', state['incident'])
             self.assertTrue(health.exists())
             for event in ('PreToolUse','PostToolUse','Stop','UserPromptSubmit'):
-                self.assertEqual(str(invoke(event)).count('rate limit'), 1)
+                self.assertEqual(str(invoke(event)).count('rate limit'), int(event in ('Stop','UserPromptSubmit')))
             self.assertEqual(invoke()['state'], 'cooldown')
             self.assertEqual((home/'count').read_text().splitlines(), ['called'])

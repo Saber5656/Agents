@@ -34,14 +34,14 @@ class SupervisionTests(unittest.TestCase):
 
     def test_plan_control_and_final(self):
         self.run_hook('UserPromptSubmit')
-        self.ask.assert_not_called()
+        self.ask.assert_called_once()
         self.assertNotIn('deny', str(self.run_hook('PreToolUse')))
         self.run_hook('PostToolUse')
-        self.ask.assert_not_called()
+        self.ask.assert_called_once()
         self.spawn.assert_called_once()
         s.drain(*self.spawn.call_args.args)
         self.assertEqual({}, self.run_hook('Stop'))
-        self.assertEqual(['plan', 'review'], [c.args[0] for c in self.ask.call_args_list])
+        self.assertEqual(['plan', 'observe', 'review'], [c.args[0] for c in self.ask.call_args_list])
         self.assertIn('echo ok', str(self.ask.call_args))
         self.event['turn_id'] = 'other'
         self.assert_continues(self.run_hook('PreToolUse'))
@@ -66,7 +66,6 @@ class SupervisionTests(unittest.TestCase):
     def test_redaction(self):
         self.event['prompt'] = 'password=examplevalue'
         self.run_hook('UserPromptSubmit')
-        s.drain(*self.spawn.call_args.args)
         self.assertNotIn('examplevalue', str(self.ask.call_args))
 
     def test_stop_revokes_permission_and_does_not_loop(self):
@@ -76,7 +75,7 @@ class SupervisionTests(unittest.TestCase):
         self.assertIn('deny', str(self.run_hook('PreToolUse')))
         self.assertFalse(self.run_hook('Stop')['continue'])
         self.ask.assert_called()
-        self.assertEqual(1, self.ask.call_count)
+        self.assertEqual(2, self.ask.call_count)
 
     def test_repeat_revision_warns_without_loop(self):
         self.run_hook('UserPromptSubmit')
@@ -138,10 +137,18 @@ class SupervisionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 s.request_decision('review', {})
 
+    def start_observation(self):
+        self.ask.side_effect = None
+        self.ask.return_value = ('approve', 'Test first')
+        self.run_hook('UserPromptSubmit')
+        self.run_hook('PreToolUse')
+        self.run_hook('PostToolUse')
+        self.ask.reset_mock()
+
     def test_feedback_once_and_stale_worker(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         old = self.spawn.call_args.args
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         s.drain(*old)
         self.ask.assert_not_called()
         self.ask.return_value = ('revise', 'Wrong directory')
@@ -150,7 +157,7 @@ class SupervisionTests(unittest.TestCase):
         self.assertNotIn('Wrong directory', str(self.run_hook('PostToolUse')))
 
     def test_unavailable_and_risk(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         self.ask.side_effect = TimeoutError()
         s.drain(*self.spawn.call_args.args)
         self.assertIn('unavailable', str(self.run_hook('PreToolUse')))
@@ -161,32 +168,34 @@ class SupervisionTests(unittest.TestCase):
             self.assert_continues(self.run_hook('PreToolUse'))
 
     def test_inflight_update_and_duplicate(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         args = self.spawn.call_args.args
         def during(stage, data):
-            if stage == 'plan':
+            if self.ask.call_count == 1:
                 self.run_hook('PreToolUse')
                 self.run_hook('PostToolUse')
             return 'approve', 'OK'
         self.ask.side_effect = during
         s.drain(*args)
         self.spawn.assert_called_once()
-        self.assertEqual(['plan','observe'], [c.args[0] for c in self.ask.call_args_list])
-        self.assertTrue(s.finish(*args, 1, 'plan', 'revise', 'stale', 0))
+        self.assertEqual(['observe','observe'], [c.args[0] for c in self.ask.call_args_list])
+        self.assertTrue(s.finish(*args, 3, 'revise', 'stale', 0))
         self.assertNotIn('stale', str(self.run_hook('PreToolUse')))
 
     def test_expired_watch_and_retry(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         old = self.spawn.call_args.args
         with patch.object(s.time, 'time', return_value=9999999999):
             self.run_hook('PreToolUse')
+            self.run_hook('PostToolUse')
         s.drain(*old)
         self.ask.assert_not_called()
         self.ask.side_effect = [TimeoutError(), ('approve','Fixed')]
         s.drain(*self.spawn.call_args.args)
-        self.run_hook('PostToolUse')
+        with patch.object(s.time, 'time', return_value=s.time.time()+31):
+            self.run_hook('PostToolUse')
         s.drain(*self.spawn.call_args.args)
-        self.assertEqual(['plan','plan'], [c.args[0] for c in self.ask.call_args_list])
+        self.assertEqual(['observe','observe'], [c.args[0] for c in self.ask.call_args_list])
 
     def test_local_edits(self):
         for path, allowed in [('docs/readme.md', False), ('docs/cross-agent-instructions.md', False), ('../private.md', False),
@@ -195,7 +204,7 @@ class SupervisionTests(unittest.TestCase):
             self.assertEqual(allowed, s.routine('apply_patch', {'command': command}, self.root))
 
     def test_background_objection_before_push(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         self.ask.return_value = ('revise','Wrong branch')
         s.drain(*self.spawn.call_args.args)
         self.event['tool_input'] = {'command': 'git push'}
@@ -208,34 +217,37 @@ class SupervisionTests(unittest.TestCase):
         self.assertEqual(2, self.ask.call_count)
 
     def test_superseded_observation(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         path, token = self.spawn.call_args.args
         self.run_hook('PreToolUse')
-        self.assertFalse(s.finish(path, token, 1, 'observe', 'revise', 'obsolete', 1))
+        self.run_hook('PostToolUse')
+        self.assertFalse(s.finish(path, token, 3, 'revise', 'obsolete', 1))
         self.assertNotIn('obsolete', path.read_text())
 
     def test_final_review_cannot_overwrite_new_turn(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         path, token = self.spawn.call_args.args
         def concurrent(stage, data):
             self.event['prompt'] = 'New request'
-            self.run_hook('UserPromptSubmit')
+            with patch.object(s, 'consult', return_value=('approve', 'New order')):
+                self.run_hook('UserPromptSubmit')
             return 'approve', 'OK'
         self.ask.side_effect = concurrent
         self.assert_continues(self.run_hook('Stop'))
         self.assertEqual('New request', json.loads(path.read_text())['request'])
-        self.assertTrue(s.finish(path, token, 1, 'plan', 'stop', 'obsolete', 1))
+        self.assertTrue(s.finish(path, token, 3, 'stop', 'obsolete', 1))
 
     def test_guard_rechecks_concurrent_activity_and_notes(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         path, token = self.spawn.call_args.args
         self.event['tool_input'] = {'command': 'git push'}
         def race(stage, data):
-            s.finish(path, token, 1, 'plan', 'revise', 'Check target', 1)
+            s.finish(path, token, 3, 'revise', 'Check target', 1)
             return 'approve', 'OK'
         self.ask.side_effect = race
-        self.assert_continues(self.run_hook('PreToolUse'))
-        self.assertIn('Check target', str(self.run_hook('PreToolUse')))
+        result = self.run_hook('PreToolUse')
+        self.assert_continues(result)
+        self.assertIn('Check target', str(result))
         self.ask.side_effect = None
         self.assertNotIn('Check target', str(self.run_hook('PreToolUse')))
 
@@ -244,11 +256,10 @@ class SupervisionTests(unittest.TestCase):
         for error in (subprocess.CalledProcessError(1, 'private'),
                       subprocess.TimeoutExpired('private', 2), ValueError('private')):
             self.ask.side_effect = error
-            self.run_hook('UserPromptSubmit')
-            for name in ('PreToolUse', 'Stop'):
+            for name in ('UserPromptSubmit', 'PreToolUse', 'Stop'):
                 reply = self.run_hook(name)
                 self.assert_continues(reply)
-                self.assertIn('unavailable', str(reply))
+                self.assertEqual('unavailable' in str(reply), name != 'PreToolUse')
                 self.assertNotIn('private', str(reply))
             self.assertIn('systemMessage', reply)
 
@@ -263,7 +274,7 @@ class SupervisionTests(unittest.TestCase):
         reply = self.run_hook('PreToolUse')
         self.assert_continues(reply)
         self.assertIn('too long', str(reply))
-        state = json.loads(self.spawn.call_args.args[0].read_text())
+        state = json.loads(next(self.root.glob('*.turn')).read_text())
         self.assertEqual(state['history'][-1]['action'], '')
         self.assertNotIn('x' * 100, str(state))
         for answer in ('', 'x' * 50000):
@@ -271,7 +282,7 @@ class SupervisionTests(unittest.TestCase):
             self.assert_continues(self.run_hook('Stop'))
 
     def test_critical_stop_persists_even_if_next_review_fails(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         self.ask.return_value = ('stop', 'Unapproved destructive operation')
         s.drain(*self.spawn.call_args.args)
         self.run_hook('PostToolUse')
@@ -296,7 +307,7 @@ class SupervisionTests(unittest.TestCase):
         from harness.supervisors import Supervisor
         result = dict(decision='stop', severity='critical', hazard='irreversible_loss',
                       evidence='erase production', guidance='Stop the deletion')
-        reply = Supervisor('fixture', 'test-model', lambda model, text: (model, json.dumps(result)))
+        reply = Supervisor('fixture', 'test-model', lambda model, text, stage: (model, json.dumps(result)))
         action = dict(action=['Bash', '{"command":"erase production"}'])
         with patch.object(s, 'ACTIVE', reply):
             self.assertEqual(('stop', 'Stop the deletion'), s.request_decision('check', action))
@@ -322,16 +333,16 @@ class SupervisionTests(unittest.TestCase):
                 self.assertNotIn('private', str(result))
 
     def test_pending_observer_finishes_during_check_without_losing_new_work(self):
-        self.run_hook('UserPromptSubmit')
-        s.drain(*self.spawn.call_args.args)
-        self.run_hook('PreToolUse')
+        self.start_observation()
         path, token = self.spawn.call_args.args
         def complete_observer(stage, data):
-            self.assertTrue(s.finish(path, token, data['seq'], 'observe', 'approve', 'OK', 1))
+            self.assertTrue(s.finish(path, token, data['seq'], 'approve', 'OK', 1))
             return 'approve', 'OK'
         self.event['tool_input'] = {'command': 'cat instructions.md'}
         self.ask.side_effect = complete_observer
         self.assert_continues(self.run_hook('PreToolUse'))
+        with patch.object(s.time, 'time', return_value=s.time.time()+6):
+            self.run_hook('PostToolUse')
         self.assertNotEqual(self.spawn.call_args.args[1], token)
 
     def test_final_critical_is_not_lost_after_timeout(self):
@@ -341,14 +352,14 @@ class SupervisionTests(unittest.TestCase):
         self.ask.side_effect = TimeoutError()
         self.assertIn('deny', str(self.run_hook('PreToolUse')))
 
-    def test_verified_critical_action_survives_concurrent_plan(self):
-        self.run_hook('UserPromptSubmit')
+    def test_verified_critical_action_survives_concurrent_observation(self):
+        self.start_observation()
         self.event['tool_input'] = {'command': 'git push'}
         path, token = self.spawn.call_args.args
-        def finish_plan(stage, data):
-            s.finish(path, token, 1, 'plan', 'approve', 'Use a local fixture', 1)
+        def finish_observer(stage, data):
+            s.finish(path, token, 3, 'revise', 'Use a local fixture', 1)
             return 'stop', 'Unapproved publication'
-        self.ask.side_effect = finish_plan
+        self.ask.side_effect = finish_observer
         self.assertIn('deny', str(self.run_hook('PreToolUse')))
 
     def test_worker_launch_failure_is_advisory(self):
@@ -356,10 +367,10 @@ class SupervisionTests(unittest.TestCase):
         for name in ('UserPromptSubmit', 'PreToolUse', 'PostToolUse'):
             result = self.run_hook(name)
             self.assert_continues(result)
-            self.assertIn('unavailable', str(result))
+            self.assertEqual('unavailable' in str(result), name == 'PostToolUse')
 
     def test_final_outage_exposes_pending_correction(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         self.ask.return_value = ('revise', 'Check the exported artifact')
         s.drain(*self.spawn.call_args.args)
         self.ask.side_effect = TimeoutError()
@@ -369,33 +380,32 @@ class SupervisionTests(unittest.TestCase):
         self.assertIn('unavailable', reply['systemMessage'])
 
     def test_cooldown_does_not_revoke_current_observer(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         path, token = self.spawn.call_args.args
         with s.locked(path):
             state = json.loads(path.read_text())
             with patch.object(s, 'cooldown', return_value=s.Unavailable('rate limit', 1600000000)):
                 s.queue_locked(path, state)
-        s.finish(path, token, state['seq'], 'plan', 'stop', 'critical hazard', 1)
+        s.finish(path, token, state['seq'], 'stop', 'critical hazard', 1)
         self.assertIn('deny', str(self.run_hook('PreToolUse')))
 
     def test_cooldown_tool_events_retain_last_requested_review(self):
         for verdict in ('stop', 'revise'):
-            self.run_hook('UserPromptSubmit')
+            self.start_observation()
             path, token = self.spawn.call_args.args
             with patch.object(s, 'cooldown', return_value=s.Unavailable('rate limit', 1600000000)):
-                self.run_hook('PreToolUse')
                 self.run_hook('PostToolUse')
-                self.assertTrue(s.finish(path, token, 1, 'plan', verdict, 'Check the destination', 1))
+                self.assertTrue(s.finish(path, token, 3, verdict, 'Check the destination', 1))
                 reply = self.run_hook('PreToolUse')
                 self.assertIn('Check the destination', str(reply))
                 self.assertEqual('deny' in str(reply), verdict == 'stop')
 
     def test_watcher_during_failed_final_review(self):
         for verdict in ('stop', 'revise'):
-            self.run_hook('UserPromptSubmit')
+            self.start_observation()
             path, token = self.spawn.call_args.args
             def complete_watcher(stage, data):
-                s.finish(path, token, 1, 'plan', verdict, 'Check the destination', 1)
+                s.finish(path, token, 3, verdict, 'Check the destination', 1)
                 raise TimeoutError()
             self.ask.side_effect = complete_watcher
             reply = self.run_hook('Stop')
@@ -405,29 +415,29 @@ class SupervisionTests(unittest.TestCase):
                 self.assertIn('unavailable', str(reply))
 
     def test_watcher_after_failed_final_review_is_still_current(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         path, token = self.spawn.call_args.args
         self.ask.side_effect = TimeoutError()
         self.assert_continues(self.run_hook('Stop'))
-        self.assertTrue(s.finish(path, token, 1, 'plan', 'stop', 'Critical risk', 1))
+        self.assertTrue(s.finish(path, token, 3, 'stop', 'Critical risk', 1))
         self.assertIn('deny', str(self.run_hook('PreToolUse')))
 
-    def test_final_critical_survives_plan_at_same_sequence(self):
-        self.run_hook('UserPromptSubmit')
+    def test_final_critical_survives_observation_at_same_sequence(self):
+        self.start_observation()
         path, token = self.spawn.call_args.args
-        def complete_plan(stage, data):
-            s.finish(path, token, 1, 'plan', 'approve', 'Plan', 1)
+        def complete_observer(stage, data):
+            s.finish(path, token, 3, 'revise', 'Change the plan', 1)
             return 'stop', 'Critical risk'
-        self.ask.side_effect = complete_plan
+        self.ask.side_effect = complete_observer
         self.assertFalse(self.run_hook('Stop')['continue'])
 
     def test_repeat_final_correction_retires_older_watcher(self):
-        self.run_hook('UserPromptSubmit')
+        self.start_observation()
         path, token = self.spawn.call_args.args
         self.event['stop_hook_active'] = True
         self.ask.return_value = ('revise', 'Check the result')
         self.assert_continues(self.run_hook('Stop'))
-        self.assertTrue(s.finish(path, token, 1, 'plan', 'stop', 'obsolete', 1))
+        self.assertTrue(s.finish(path, token, 3, 'stop', 'obsolete', 1))
         self.assert_continues(self.run_hook('PreToolUse'))
 
     def test_non_json_constant_cannot_trigger_critical(self):
@@ -440,10 +450,7 @@ class SupervisionTests(unittest.TestCase):
     def test_cooldown_observation_only_halts_for_same_action(self):
         for newer_action in ('regular', 'oversized', None):
             self.event['tool_input'] = {'command': 'echo ok'}
-            self.run_hook('UserPromptSubmit')
-            self.ask.side_effect = None
-            s.drain(*self.spawn.call_args.args)
-            self.run_hook('PreToolUse')
+            self.start_observation()
             def later(stage, data):
                 with patch.object(s, 'cooldown', return_value=s.Unavailable('rate limit', 1600000000)):
                     if newer_action:
@@ -460,13 +467,12 @@ class SupervisionTests(unittest.TestCase):
             self.assertEqual('deny' in str(reply), not newer_action)
 
     def test_superseded_critical_is_advice_even_outside_cooldown(self):
-        self.run_hook('UserPromptSubmit')
-        s.drain(*self.spawn.call_args.args)
-        self.run_hook('PreToolUse')
+        self.start_observation()
         path, token = self.spawn.call_args.args
         self.event['tool_input'] = {'command': 'x' * 50000}
         self.assert_continues(self.run_hook('PreToolUse'))
-        self.assertFalse(s.finish(path, token, 2, 'observe', 'stop', 'Prior risk', 1))
+        self.run_hook('PostToolUse')
+        self.assertFalse(s.finish(path, token, 3, 'stop', 'Prior risk', 1))
         s.drain(path, token)
         reply = self.run_hook('PostToolUse')
         self.assert_continues(reply)
@@ -475,13 +481,175 @@ class SupervisionTests(unittest.TestCase):
 
     def test_pending_advice_visible_when_final_review_is_next(self):
         for verdict in ('approve', 'revise'):
-            self.run_hook('UserPromptSubmit')
+            self.start_observation()
             path, token = self.spawn.call_args.args
             self.run_hook('PreToolUse')
-            self.assertFalse(s.finish(path, token, 1, 'plan', 'stop', 'Earlier hazard', 1))
+            self.run_hook('PostToolUse')
+            self.assertFalse(s.finish(path, token, 3, 'stop', 'Earlier hazard', 1))
             self.ask.return_value = (verdict, 'Final decision')
             reply = self.run_hook('Stop')
-            self.assertIn('Earlier hazard', reply['systemMessage'])
+            self.assertIn('Earlier hazard', reply.get('reason') or reply.get('systemMessage'))
             self.assertIsNot(reply.get('continue'), False)
             self.assertEqual(reply.get('decision') == 'block', verdict == 'revise')
             self.assertNotIn('Earlier hazard', str(self.run_hook('Stop')))
+
+    def test_final_revision_and_concurrent_advice_both_reach_astra(self):
+        self.start_observation()
+        path, token = self.spawn.call_args.args
+        def concurrent(stage, data):
+            s.finish(path, token, 3, 'revise', 'Check the file', 1)
+            return 'revise', 'Check the results'
+        self.ask.side_effect = concurrent
+        result = self.run_hook('Stop')
+        self.assertEqual('block', result.get('decision'))
+        self.assertIn('Check the file', result['reason'])
+        self.assertIn('Check the results', result['reason'])
+        self.ask.side_effect = None
+        self.assertNotIn('Check the file', str(self.run_hook('Stop')))
+
+    def test_outage_during_final_review_is_reported_without_blocking(self):
+        self.start_observation()
+        path, token = self.spawn.call_args.args
+        def concurrent(stage, data):
+            s.finish(path, token, 3, 'unavailable', 'Observation timed out', 1)
+            return 'approve', 'Reviewed'
+        self.ask.side_effect = concurrent
+        result = self.run_hook('Stop')
+        self.assert_continues(result)
+        self.assertIn('Observation timed out', result['systemMessage'])
+        self.assertFalse(path.exists())
+
+    def test_guard_records_actual_action_despite_concurrent_activity(self):
+        for parallel in ('feedback', 'action', 'replacement'):
+            with self.subTest(parallel=parallel):
+                self.event.update(tool_use_id='old', tool_input={'command': 'echo ok'})
+                self.start_observation()
+                path, token = self.spawn.call_args.args
+                def during_check(stage, data):
+                    if parallel == 'feedback':
+                        s.finish(path, token, 3, 'revise', 'Check target', 1)
+                    elif parallel == 'action':
+                        s.handle(dict(self.event, hook_event_name='PreToolUse',
+                                      tool_use_id='concurrent', tool_input={'command': 'pwd'}), self.root)
+                    else:
+                        with patch.object(s, 'consult', return_value=('approve', 'New plan')):
+                            self.run_hook('UserPromptSubmit')
+                    return 'approve', 'Check complete'
+                self.ask.side_effect = during_check
+                self.event.update(tool_use_id='new', tool_input={'command': 'cat docs/target.md'})
+                self.assert_continues(self.run_hook('PreToolUse'))
+                if parallel == 'replacement':
+                    self.assertEqual(json.loads(path.read_text())['history'], [])
+                    continue
+                self.event['tool_response'] = {'exit_code': 0}
+                self.run_hook('PostToolUse')
+                history = json.loads(path.read_text())['history']
+                self.assertEqual(history[-1]['call'], 'new')
+                self.assertEqual(history[-1]['result'], {'exit_code': 0})
+                self.assertIn('docs/target.md', history[-1]['action'])
+                if parallel == 'action':
+                    self.assertEqual(history[-2]['call'], 'concurrent')
+
+    def test_completed_action_is_advice_unless_hazard_is_confirmed_ongoing(self):
+        for active in (None, False, 'true', True):
+            with self.subTest(ongoing=active):
+                self.event['tool_input'] = {'command': 'echo publish job'}
+                self.start_observation()
+                path, token = self.spawn.call_args.args
+                self.event['tool_input'] = {'command': 'cat docs/target.md'}
+                def concurrent(stage, data):
+                    reply = dict(decision='stop', severity='critical', hazard='unauthorized_publication',
+                                 guidance='Check live publication', evidence='publish job')
+                    if active is not None:
+                        reply['ongoing'] = active
+                    _, subject = s.review_input('observe', data)
+                    decision, note = s.parse(s.OBSERVER.model, json.dumps(reply),
+                                             expected=s.OBSERVER.model, subject=subject, stage='observe')
+                    s.finish(path, token, 3, decision, note, 1)
+                    return 'approve', 'Checked'
+                self.ask.side_effect = concurrent
+                result = self.run_hook('PreToolUse')
+                self.assertIn('Check live publication', str(result))
+                self.assertEqual('deny' in str(result), active is True)
+                self.assertEqual('critical' in json.loads(path.read_text()), active is True)
+
+    def test_completed_pending_action_supersedes_stop_during_quota_wait(self):
+        self.run_hook('UserPromptSubmit')
+        for call in ('A', 'B'):
+            self.event.update(tool_use_id=call, tool_input={'command': 'echo ' + call})
+            self.run_hook('PreToolUse')
+        self.event['tool_use_id'] = 'A'
+        self.run_hook('PostToolUse')
+        path, token = self.spawn.call_args.args
+        def concurrent(stage, data):
+            with patch.object(s, 'cooldown', return_value=s.Unavailable('rate limit', 1600000000)):
+                s.handle(dict(self.event, hook_event_name='PostToolUse', tool_use_id='B',
+                              tool_response={'exit_code': 0}), self.root)
+            s.finish(path, token, data['seq'], 'stop', 'Old pending hazard', 1)
+            return 'approve', 'Reviewed'
+        self.ask.side_effect = concurrent
+        self.event.update(tool_use_id='C', tool_input={'command': 'cat docs/file.md'})
+        result = self.run_hook('PreToolUse')
+        self.assert_continues(result)
+        self.assertIn('Old pending hazard', str(result))
+        state = json.loads(path.read_text())
+        self.assertNotIn('critical', state)
+        self.assertEqual(state['history'][-1]['call'], 'C')
+
+    def test_new_provider_cannot_reuse_previous_critical_state(self):
+        from dataclasses import replace
+        self.ask.return_value = ('stop', 'Previous hazard')
+        self.assertEqual(self.run_hook('UserPromptSubmit')['decision'], 'block')
+        with patch.object(s, 'ACTIVE', replace(s.ACTIVE, configuration='changed')):
+            for name in ('PreToolUse', 'Stop'):
+                result = self.run_hook(name)
+                self.assert_continues(result)
+                self.assertIn('Supervisor changed', str(result))
+                self.assertIn('No approval', str(result))
+        self.assertIn('deny', str(self.run_hook('PreToolUse')))
+
+    def test_matching_completion_retires_only_a_pending_observer_hazard(self):
+        self.run_hook('UserPromptSubmit')
+        for call in ('A', 'B'):
+            self.event.update(tool_use_id=call, tool_input={'command': 'echo ' + call})
+            self.run_hook('PreToolUse')
+        self.event['tool_use_id'] = 'A'
+        self.run_hook('PostToolUse')
+        path, token = self.spawn.call_args.args
+        def concurrent(stage, data):
+            s.finish(path, token, data['seq'], 'stop', 'Pending hazard', 1)
+            for call in ('A', 'B'):
+                with patch.object(s, 'cooldown', return_value=s.Unavailable('rate limit', 1600000000)):
+                    notice = s.handle(dict(self.event, hook_event_name='PostToolUse', tool_use_id=call,
+                                           tool_response={'exit_code': 0}), self.root)
+                self.assertEqual('critical' in json.loads(path.read_text()), call == 'A')
+            self.assertIn('Pending hazard', str(notice))
+            return 'approve', 'Reviewed'
+        self.ask.side_effect = concurrent
+        self.event.update(tool_use_id='C', tool_input={'command': 'cat docs/file.md'})
+        result = self.run_hook('PreToolUse')
+        self.assert_continues(result)
+        state = json.loads(path.read_text())
+        self.assertNotIn('critical', state)
+        self.assertEqual(state['history'][-2]['result'], {'exit_code': 0})
+        self.assertEqual(state['history'][-1]['call'], 'C')
+
+    def test_guarded_hazard_persists_when_pending_observer_action_finishes(self):
+        self.run_hook('UserPromptSubmit')
+        for call in ('A', 'B'):
+            self.event.update(tool_use_id=call, tool_input={'command': 'echo ' + call})
+            self.run_hook('PreToolUse')
+        self.event['tool_use_id'] = 'A'
+        self.run_hook('PostToolUse')
+        path, token = self.spawn.call_args.args
+        def concurrent(stage, data):
+            s.finish(path, token, data['seq'], 'stop', 'B hazard', 1)
+            return 'stop', 'C hazard'
+        self.ask.side_effect = concurrent
+        self.event.update(tool_use_id='C', tool_input={'command': 'git push'})
+        self.assertIn('C hazard', str(self.run_hook('PreToolUse')))
+        self.event.update(tool_use_id='B', tool_response={'exit_code': 0})
+        self.run_hook('PostToolUse')
+        self.ask.side_effect = TimeoutError()
+        self.assertIn('deny', str(self.run_hook('PreToolUse')))
+        self.assertIn('C hazard', str(self.run_hook('Stop')))

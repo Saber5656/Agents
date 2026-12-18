@@ -1,7 +1,8 @@
 # Codex supervision
 
-Astra communicates and executes. Devin SWE-2.1 Medium plans each submitted
-turn, checks proposed actions and reviews the answer. Explicit user requirements
+Astra communicates and executes. By default Devin SWE-2.1 Low assigns the
+work, checks proposed actions and observes results in the background.
+SWE-2.1 Medium reviews the answer. Explicit user requirements
 and authorization remain binding. Keep technical review and delivery checks.
 This uses a dedicated CLI path. The ordinary Devin worker and its restriction
 on generic read-only review are unchanged.
@@ -9,7 +10,8 @@ on generic read-only review are unchanged.
 ## Setup
 
 Install the [Devin CLI](https://docs.devin.ai/cli/) in `~/.local/bin`, sign in
-with the intended account and verify `devin models` lists `swe-2-1-medium`.
+with the intended account and verify `devin models` lists both `swe-2-1-low`
+and `swe-2-1-medium` as free.
 Check the plan and quota before enabling user-wide inference. Trust the stable
 Agents checkout in Devin after inspecting it. From that checkout run
 `python3 -I scripts/codex-supervision.py --install` using a stable Python 3.11+
@@ -25,23 +27,34 @@ outside the affected turn.
 ## Lifecycle and limits
 
 - With hooks absent or disabled, native Codex permissions and the user's
-  authorization still apply. No Devin review can be inferred.
-- SessionStart reads COMMON-AGENTS.md. UserPromptSubmit rereads the quality
-  section and starts a private background worker. Plans and corrections are
-  delivered at subsequent tool boundaries. A worker coalesces activity per turn.
-  A critical warning superseded by a newer review request or a newer
-  observed action is advisory. A plan covers the original request.
-  Pending review never implies approval.
+  authorization still apply. No supervisor review can be inferred.
+- SessionStart supplies COMMON-AGENTS.md. On each [UserPromptSubmit](https://learn.chatgpt.com/docs/hooks#userpromptsubmit)
+  the command sends the redacted current request to the supervisor before
+  Astra starts. The supervisor returns a goal, ordered steps, constraints and
+  checks. A valid assignment, including a revised one, goes into
+  `hookSpecificOutput.additionalContext` together with the quality rules.
+  The original user message remains visible to Codex. Astra executes the
+  assignment and uses the request to preserve intent and permissions. A
+  follow-up may require context that only Astra has. This hook can supply
+  instructions but cannot enforce a model's interpretation.
 - PreToolUse continues immediately for a narrow list including pwd, git status
   and git diff --stat. Edits, compound commands and unknown tools get a
-  synchronous review attempt. PostToolUse records available status fields.
-  Ordinary corrections are guidance for the next step. They cannot change
-  a tool call already submitted. A hook never grants tool permission.
+  synchronous review attempt. A hook never grants tool permission.
+  Corrections guide the next step. They cannot change an already submitted call.
+- PostToolUse records available status fields. One background worker per turn
+  coalesces overlapping updates. After success, posts within five seconds
+  update history without starting a fresh worker. The next eligible observation
+  and the final review can see recent actions. A superseded critical warning
+  becomes advice. Pending review never implies approval.
 - Only a current, validated `stop` with `severity: critical` from the expected
   reviewer stops work. The reply must name a supported hazard and quote
   the relevant request, tool arguments, latest action or proposed answer.
   The model judges the risk. The program checks the source of the quote.
-  A confirmed finding denies tool calls for that turn even if Devin
+  For observation, the reviewer must also explicitly confirm that the hazard
+  is still active with `ongoing: true`. A past operation alone is advisory.
+  For overlapping calls, a pending action must have a tool ID. Its completion
+  supersedes a finding based on its earlier pending status.
+  A confirmed finding denies tool calls for that turn even if the supervisor
   subsequently fails. Resolve the hazard and submit a new request to resume.
 - Stop attempts a synchronous final review. One correction may continue
   the turn. Further corrections are warnings. Only a critical finding halts
@@ -54,40 +67,80 @@ an invalid decision and CLI failures give warnings. Work continues within
 existing authorization. Report the missing review. Never claim approval or
 use an outage as permission for publication, charges or destructive work.
 
-Run `python3 -I scripts/codex-supervision.py --status` for the local retry
-window. This does not call Devin. No active cooldown does not prove health.
-Check `devin auth status` and `devin models` separately. Successful login
-and model listing do not establish inference availability.
+When assignment fails, the hook explicitly instructs Astra to proceed from
+the request. Time limits are 45 seconds for assignment, 35 for guarded checks,
+45 for background observation and 75 for final review. Each synchronous
+attempt fits within the 95-second host timeout. After a failed check or
+observation, that stage backs off for 30 seconds in that turn. Identical
+warnings are suppressed during the incident. Final review still reports
+failure. Only an explicit Devin rate limit pauses new calls across turns
+until the reported UTC reset time, or 60 seconds if unknown. The next eligible
+hook retries. Private `devin-health.json` contains a reason and retry time.
+The hook does not record provider stderr. No paid fallback is configured.
 
-Planning, observation and tool checks time out after 25 seconds per attempt.
-A final answer review can take up to 75 seconds within the 95-second hook
-timeout. Both timeouts are advisory. A free-model rate limit pauses
-new supervision calls across turns until the reported UTC reset time, or
-60 seconds if unknown. Timeouts, a missing CLI and other nonzero exits
-pause attempts for 30 seconds. The next eligible hook tries again. The
-private `devin-health.json` stores only a reason and retry timestamp. Raw
-stderr is never displayed or stored. No paid model or API key fallback
-is configured.
+Run `python3 -I scripts/codex-supervision.py --status` to see the configured
+models, quota wait and best-effort counters for the current UTC day and
+configuration. `attempts` counts attempted reviews. `responses` counts returned
+model replies before decision validation. `valid` and `invalid` show validation
+outcomes. `failed` includes invalid replies and transport failures, with
+`timeouts` counted separately. `skipped` counts throttled requests and
+ineligible submissions. `issued` counts prepared
+hook outputs for assignments, guarded feedback and final decisions. A valid
+reply may be stale. Counters alone cannot prove that Astra saw or followed an
+instruction. Status does not call the provider. Verify a fresh turn end to end
+and compare the assignment in the hook output with Astra's first response.
 
-## Providers and scope
+## Changing the supervisor
 
-- In `harness/supervisors.py`, ACTIVE selects planning, guarded checks and
-  final review. OBSERVER selects follow-up checks (SWE-2.1 Low). For a new
-  provider such as DeepSeek, review authorization and cost, add a read-only
-  adapter returning the observed model ID and JSON reply, and change both
-  selections. ORIGINAL identifies legacy plans. No DeepSeek calls are enabled.
-- This applies to all participating Codex sessions, including CLI workers. Hook
-  trust, supported events, timeout behavior and sandbox permissions are host
-  controls. Hooks cannot enforce policy on clients that skip them or protect
-  their own code against a process with unrestricted local write access.
+No file is required for the defaults. To switch all stages together use a
+private, user-owned `~/.config/agents/supervision.toml`. Changes apply on the
+next request. A turn with a changed configuration gets a warning and cannot
+reuse the previous assignment. An invalid file disables supervision with a
+warning. It never selects a different provider automatically.
+
+```toml
+provider = "devin"
+model = "swe-2-1-medium"
+task_model = "swe-2-1-low"
+observer_model = "swe-2-1-low"
+```
+
+Omit both overrides to use the same model throughout. `task_model` applies
+to assignments and guarded checks. `observer_model` applies to observations.
+Built-in Devin accepts only the two models above. For another provider use a trusted,
+read-only local adapter, after verifying data sharing, authorization and cost.
+
+```toml
+provider = "command"
+command = "/absolute/path/to/review-adapter"
+model = "provider-model-id"
+```
+
+The command runs directly without a shell, with HOME and a limited PATH.
+It receives one JSON object on stdin with `model`, `stage` (plan, check,
+observe or review) and `prompt`. Return one JSON object on stdout containing
+the observed `model` and a `response` object following that stage's prompt.
+For example, a successful check can return
+`{"model":"provider-model-id","response":{"decision":"approve","guidance":"In scope."}}`.
+The adapter controls its own authentication, read-only behavior and billing.
+Use only a trusted executable in a trusted directory. Use physical paths for the
+configuration and adapter. Symlinks, group or world writable files and
+replaceable directory entries are rejected. No Google or DeepSeek endpoint is enabled by this example.
+
+Hook trust, supported events, timeout behavior and sandbox permissions are
+host controls. Existing installations may retain a Devin status label. Use
+`--status` for the selected provider. Hooks cannot enforce policy on clients
+that skip them or protect their code from unrestricted local writes.
 
 ## Data flow
 
-Devin receives the redacted prompt, quality rules, plan, proposed tool arguments,
-recent operation summaries and proposed answer. Tool responses contribute only
+The selected supervisor receives only the redacted prompt for assignment.
+Later stages receive that prompt, the assignment and either the proposed tool
+arguments, up to three recent operations for observation, or up to twelve
+operations, pending feedback, quality rules and proposed answer for review. Tool responses contribute only
 numeric or boolean status fields. No automatic workspace diff is sent. Include
 verification evidence in the answer. Redaction is best effort. Do not submit
-secrets or material that cannot be shared with Devin. Account-side retention
+secrets or material that cannot be shared with the configured provider. Account-side retention
 also applies. Local turn state lives under `~/.local/state/agents/supervision`
 with private permissions. Approved completion removes the turn data. New submissions prune abandoned
 turns older than 24 hours. Up to 256 empty lock files can remain.

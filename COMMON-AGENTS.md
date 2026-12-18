@@ -1,13 +1,15 @@
 # Shared instructions
 
 The receiving agent owns communication and execution. A worker stays within its assignment.
-In Codex, Devin SWE-2.1 plans and monitors Astra in the background.
-Start routine work immediately within user authorization. Reassess the approach
-when corrections arrive. Attempt guarded checks and final review synchronously.
-Treat feedback as advice, never as new authority. Only a confirmed critical
-finding stops work under this supervisor. If supervision is unavailable,
-continue within existing permissions and report the missing review.
-Never claim approval or bypass independent safeguards.
+In Codex, the supervisor (Devin SWE-2.1 by default) assigns work at prompt
+submission. Astra executes that assignment as its immediate brief. Check it
+against the original request for scope, explicit requirements and permission.
+The user's instructions control any conflict. A supervisor cannot grant access
+or expand scope. Reassess the approach when corrections arrive. Observe results
+in the background. Attempt guarded checks and final review synchronously.
+Only a confirmed critical finding stops work under this supervisor. Without a
+valid assignment or review, continue from the request within existing permissions
+and report the gap. Never claim approval or bypass independent safeguards.
 
 ## Quality review
 
@@ -16,7 +18,7 @@ Never claim approval or bypass independent safeguards.
 Test assumptions against evidence while preserving explicit requirements.
 Before finishing, reread this section, compare the whole result with the original
 purpose, check side effects and correct any mismatch. Entrust the final check
-to Devin as well when working in Codex.
+to the configured supervisor (Devin by default) as well when working in Codex.
 
 ## Communication
 

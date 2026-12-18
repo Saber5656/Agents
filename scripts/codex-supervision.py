@@ -8,8 +8,8 @@ import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from harness.context import _atomic_write
-from harness.supervision import EVENTS, drain, main
-from harness.supervisors import cooldown, health_path
+from harness.supervision import EVENTS, counts, drain, main
+from harness.supervisors import ACTIVE, OBSERVER, cooldown, health_path
 
 
 def install(target):
@@ -35,9 +35,16 @@ if __name__ == '__main__':
         install(Path.home()/'.codex/hooks.json')
         print('Registered only. Verify and trust all five commands in Codex /hooks before use.')
     elif sys.argv[1:] == ['--status']:
-        failure = cooldown(health_path())
-        print(json.dumps({'state': 'cooldown', 'reason': failure.reason, 'retry_at': failure.retry_at,
-                          'message': str(failure)} if failure else {'state': 'no_active_cooldown'}))
+        failure = cooldown(health_path()) if ACTIVE.provider == 'devin' else None
+        status = {'provider': ACTIVE.provider, 'model': ACTIVE.model,
+                  'task_model': ACTIVE.model_for('plan'), 'observer_model': OBSERVER.model,
+                  'today_utc': counts(health_path().parent)['stages'], 'state': 'no_active_cooldown'}
+        if failure:
+            status.update(state='cooldown', reason=failure.reason, retry_at=failure.retry_at,
+                          message=str(failure))
+        elif ACTIVE.provider == 'unavailable':
+            status.update(state='invalid_configuration')
+        print(json.dumps(status))
     elif (len(sys.argv) == 4 and sys.argv[1] == '--watch'
           and re.fullmatch(r'[a-f0-9]{64}\.turn', sys.argv[2])
           and re.fullmatch(r'[a-f0-9]{32}', sys.argv[3])):
