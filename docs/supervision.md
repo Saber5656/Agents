@@ -1,5 +1,12 @@
 # Codex supervision
 
+Choose one profile for local Codex. [Gemini handoff](gemini-handoff.md) uses
+two synchronous hooks for Astra. It replaces the five entries below and
+requires explicit confirmation of a proposed task. The supervisor settings,
+status counters and failure behavior below apply to the five-hook profile only.
+
+## Five-hook supervision
+
 Astra communicates and executes. By default Devin SWE-2.1 Low assigns the
 work, checks proposed actions and observes results in the background.
 SWE-2.1 Medium reviews the answer. Explicit user requirements

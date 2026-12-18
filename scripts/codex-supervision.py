@@ -16,6 +16,9 @@ def install(target):
     path = target.resolve()
     config = json.loads(path.read_text()) if path.exists() else {}
     hooks = config.setdefault('hooks', {})
+    if any('codex-handoff.py' in h.get('command', '') for groups in hooks.values()
+           for group in groups for h in group['hooks']):
+        raise ValueError('Restore the handoff profile before registering legacy supervision.')
     command = shlex.join([sys.executable, '-I', str(Path(__file__).resolve())])
     for name in EVENTS:
         groups = hooks.setdefault(name, [])
