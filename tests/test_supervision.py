@@ -253,14 +253,14 @@ class SupervisionTests(unittest.TestCase):
 
     def test_cli_failure_cannot_block_repair_or_completion(self):
         self.event['tool_input'] = {'command': 'cat harness/supervision.py'}
-        for error in (subprocess.CalledProcessError(1, 'private'),
-                      subprocess.TimeoutExpired('private', 2), ValueError('private')):
+        for error in (subprocess.CalledProcessError(1, 'fixture-only-cli-error-8732'),
+                      subprocess.TimeoutExpired('fixture-only-cli-error-8732', 2), ValueError('fixture-only-cli-error-8732')):
             self.ask.side_effect = error
             for name in ('UserPromptSubmit', 'PreToolUse', 'Stop'):
                 reply = self.run_hook(name)
                 self.assert_continues(reply)
                 self.assertEqual('unavailable' in str(reply), name != 'PreToolUse')
-                self.assertNotIn('private', str(reply))
+                self.assertNotIn('fixture-only-cli-error-8732', str(reply))
             self.assertIn('systemMessage', reply)
 
     def test_missing_state_and_oversized_input_never_block(self):

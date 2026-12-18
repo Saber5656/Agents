@@ -72,11 +72,11 @@ class IntakeTests(unittest.TestCase):
             self.assertNotIn('critical', self.state())
 
     def test_timeout_fallback_does_not_bypass_later_reviews(self):
-        with patch.object(s,'consult',side_effect=TimeoutError('private')):
+        with patch.object(s,'consult',side_effect=TimeoutError('fixture-only-cli-error-8732')):
             result = self.send()
         self.assertIn('Fallback', str(result))
         self.assertIn('No approval', str(result))
-        self.assertNotIn('private', str(result))
+        self.assertNotIn('fixture-only-cli-error-8732', str(result))
         self.assertNotIn('decision', result)
         self.reply = dict(decision='approve',guidance='Checked action')
         self.assertIn('Checked action',str(self.send('PreToolUse')))
